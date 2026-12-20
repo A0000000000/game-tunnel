@@ -1,0 +1,24 @@
+{
+  "serverPort": 40000,
+  "webListen": "127.0.0.1:8090",
+  "showPassword": true,
+  "udpTargets": {
+    "9000": "192.0.2.50:9000",
+    "9001": "192.0.2.50:9001",
+    "9002": "192.0.2.50:9002"
+  },
+  "forwards": [
+    {
+      "name": "Example UDP 1",
+      "tcpPorts": [],
+      "udpPorts": [9000],
+      "password": "example-password"
+    },
+    {
+      "name": "Example UDP 2",
+      "tcpPorts": [],
+      "udpPorts": [9001, 9002],
+      "password": "example-password"
+    }
+  ]
+}

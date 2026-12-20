@@ -1,0 +1,6 @@
+# Copy this file to local.mk (which is git-ignored) and set the default
+# address used by the game-tunnel client.
+#
+# The client has no compiled-in default in a clean checkout. Leave
+# DEFAULT_SERVER_ADDRESS empty to require an address at launch.
+DEFAULT_SERVER_ADDRESS ?= tunnel.example.com:40000

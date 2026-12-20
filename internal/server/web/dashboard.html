@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>game-tunnel 服务端状态</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f3f5f8;
+      --card: #ffffff;
+      --text: #1c2733;
+      --muted: #64748b;
+      --border: #dbe3ec;
+      --accent: #1f6feb;
+      --ok: #18794e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #10151c;
+        --card: #18212c;
+        --text: #e6edf5;
+        --muted: #9aabbf;
+        --border: #2b3a4d;
+        --accent: #72a7ff;
+        --ok: #49d19a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 48px; }
+    header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 18px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 24px; }
+    h2 { margin: 0 0 12px; font-size: 17px; }
+    .sub { color: var(--muted); font-size: 13px; }
+    #error { color: #d1242f; min-height: 1.5em; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 18px 0 22px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 13px 16px; }
+    .card .label { color: var(--muted); font-size: 12px; }
+    .card .value { font-size: 25px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 600px; }
+    th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td { font-variant-numeric: tabular-nums; }
+    .mono { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+    .empty { color: var(--muted); text-align: center; padding: 20px; }
+    tr.group-row td { background: var(--bg); border-top: 2px solid var(--border); padding-top: 14px; }
+    tr.group-row:first-child td { border-top: 0; }
+    footer { color: var(--muted); font-size: 12px; margin-top: 20px; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>game-tunnel 服务端状态</h1>
+    <span class="sub" id="updated">正在加载…</span>
+  </header>
+  <div id="error" role="alert"></div>
+
+  <section class="cards" aria-label="概况">
+    <div class="card"><div class="label">运行时间</div><div class="value" id="uptime">—</div></div>
+    <div class="card"><div class="label">心跳连接</div><div class="value" id="heartbeat">—</div></div>
+    <div class="card"><div class="label">UDP 会话</div><div class="value" id="udp">—</div></div>
+    <div class="card"><div class="label">TCP 会话</div><div class="value" id="tcp">—</div></div>
+    <div class="card"><div class="label">客户端数</div><div class="value" id="clientCount">—</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>当前客户端</h2>
+    <table>
+      <thead><tr><th>客户端地址</th><th>平均延迟（最近 10 次）</th><th>最近延迟</th><th>心跳次数</th><th>最近心跳</th></tr></thead>
+      <tbody id="clients"></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>转发映射</h2>
+    <table>
+      <thead><tr><th>服务</th><th>TCP 监听 → 目标</th><th>UDP 监听 → 目标</th></tr></thead>
+      <tbody id="forwards"></tbody>
+    </table>
+  </section>
+
+  <section class="panel">
+    <h2>当前活动连接（按客户端分组）</h2>
+    <table>
+      <thead><tr><th>类型</th><th>端口</th><th>目标</th><th>开始时间</th><th>持续时间</th><th>详情</th></tr></thead>
+      <tbody id="connections"></tbody>
+    </table>
+  </section>
+
+  <footer>
+    页面每 2 秒自动刷新。延迟由新版客户端随心跳上报；旧客户端不会显示延迟。服务端目标映射为服务器内部配置，不会下发给客户端。
+    <br>此页面没有登录鉴权，仅适合在受信任的内网中访问。
+  </footer>
+</main>
+
+<noscript>需要启用 JavaScript 才能自动刷新状态。</noscript>
+
+<script>
+(function () {
+  "use strict";
+  const kindLabels = { heartbeat: "心跳", udp: "UDP", tcp: "TCP" };
+
+  function formatDuration(seconds) {
+    seconds = Math.max(0, Math.floor(Number(seconds) || 0));
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    const parts = [];
+    if (days) parts.push(days + "天");
+    if (hours || days) parts.push(hours + "小时");
+    if (minutes || hours || days) parts.push(minutes + "分");
+    parts.push(secs + "秒");
+    return parts.join(" ");
+  }
+
+  function formatTime(value) {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString();
+  }
+
+  function formatLatency(value) {
+    if (value === null || value === undefined) return "—";
+    return (Math.round(Number(value) * 10) / 10).toFixed(1) + " ms";
+  }
+
+  function cell(text) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    return td;
+  }
+
+  function portTargets(ports, targets) {
+    const wrapper = document.createElement("div");
+    if (!ports || ports.length === 0) {
+      wrapper.textContent = "—";
+      return wrapper;
+    }
+    for (const port of ports) {
+      const line = document.createElement("div");
+      const target = targets && targets[String(port)];
+      line.textContent = target ? port + " → " + target : String(port);
+      wrapper.appendChild(line);
+    }
+    return wrapper;
+  }
+
+  function appendRow(tbody, cells) {
+    const row = document.createElement("tr");
+    for (const item of cells) {
+      if (item instanceof Node) row.appendChild(item);
+      else row.appendChild(cell(String(item)));
+    }
+    tbody.appendChild(row);
+  }
+
+  function appendGroupRow(tbody, client) {
+    const row = document.createElement("tr");
+    row.className = "group-row";
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.appendChild(document.createTextNode("客户端 "));
+    const address = document.createElement("span");
+    address.className = "mono";
+    address.textContent = client.address;
+    td.appendChild(address);
+    const count = document.createElement("span");
+    count.className = "sub";
+    count.textContent = " · " + (client.connections || []).length + " 条连接";
+    td.appendChild(count);
+    row.appendChild(td);
+    tbody.appendChild(row);
+  }
+
+  function appendEmpty(tbody, columns, text) {
+    const row = document.createElement("tr");
+    const td = cell(text);
+    td.colSpan = columns;
+    td.className = "empty";
+    row.appendChild(td);
+    tbody.appendChild(row);
+  }
+
+  function render(data) {
+    document.getElementById("updated").textContent = "更新于 " + formatTime(data.time);
+    document.getElementById("uptime").textContent = formatDuration(data.uptimeSeconds);
+    document.getElementById("heartbeat").textContent = data.counts.heartbeat;
+    document.getElementById("udp").textContent = data.counts.udp;
+    document.getElementById("tcp").textContent = data.counts.tcp;
+    document.getElementById("clientCount").textContent = data.uniqueClients;
+
+    const clients = document.getElementById("clients");
+    clients.replaceChildren();
+    for (const client of data.clients || []) {
+      const address = document.createElement("td");
+      address.className = "mono";
+      address.textContent = client.address;
+      appendRow(clients, [
+        address,
+        formatLatency(client.averageRttMs),
+        formatLatency(client.lastRttMs),
+        client.heartbeats,
+        formatTime(client.lastHeartbeatAt)
+      ]);
+    }
+    if (!data.clients || data.clients.length === 0) {
+      appendEmpty(clients, 5, "当前没有活动客户端");
+    }
+
+    const forwards = document.getElementById("forwards");
+    forwards.replaceChildren();
+    for (const forward of data.forwards || []) {
+      appendRow(forwards, [
+        forward.name,
+        portTargets(forward.tcpPorts, forward.tcpTargets),
+        portTargets(forward.udpPorts, forward.udpTargets)
+      ]);
+    }
+    if (!data.forwards || data.forwards.length === 0) {
+      appendEmpty(forwards, 3, "没有配置转发");
+    }
+
+    const connections = document.getElementById("connections");
+    connections.replaceChildren();
+    for (const client of data.clients || []) {
+      appendGroupRow(connections, client);
+      for (const connection of client.connections || []) {
+        const kind = kindLabels[connection.kind] || connection.kind;
+        let detail = "—";
+        if (connection.kind === "heartbeat") {
+          detail = "心跳 " + connection.heartbeats + " 次，最后 " + formatTime(connection.lastActivityAt);
+        }
+        appendRow(connections, [
+          kind,
+          connection.port ? String(connection.port) : "—",
+          connection.target || "—",
+          formatTime(connection.startedAt),
+          formatDuration(connection.durationSeconds),
+          detail
+        ]);
+      }
+    }
+    if (!data.clients || data.clients.length === 0) {
+      appendEmpty(connections, 6, "当前没有活动连接");
+    }
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch("api/status", { cache: "no-store" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const data = await response.json();
+      render(data);
+      document.getElementById("error").textContent = "";
+    } catch (error) {
+      document.getElementById("error").textContent = "状态刷新失败: " + error.message;
+    } finally {
+      window.setTimeout(refresh, 2000);
+    }
+  }
+
+  refresh();
+})();
+</script>
+</body>
+</html>

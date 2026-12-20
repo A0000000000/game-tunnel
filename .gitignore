@@ -1,0 +1,13 @@
+# Local build configuration. May contain a private server address.
+/local.mk
+
+# Build outputs and runtime logs.
+/dist/
+*.log
+*.test
+
+# OS and editor metadata.
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/

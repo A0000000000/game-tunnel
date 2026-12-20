@@ -1,0 +1,28 @@
+[Unit]
+Description=game-tunnel IPv6 TCP/UDP game server relay
+Documentation=file:/opt/game-tunnel/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=game-tunnel
+Group=game-tunnel
+WorkingDirectory=/opt/game-tunnel
+ExecStart=/opt/game-tunnel/game-tunnel-server -config /opt/game-tunnel/config.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=true
+ReadWritePaths=/opt/game-tunnel
+
+[Install]
+WantedBy=multi-user.target
