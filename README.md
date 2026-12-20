@@ -1,5 +1,7 @@
 # game-tunnel
 
+IPv4 over IPv6 by TCP Socket
+
 `game-tunnel` 把本机 IPv4 游戏端口通过 IPv6 TCP 隧道送到服务端，再由服务端按配置转发到目标 `IP:port`。适用于“IPv6 可用、但运营商大量丢弃 UDP 回包”的网络环境。
 
 ```text
@@ -235,3 +237,7 @@ game-tunnel-client-macos-amd64       Intel
 - 服务端和 Web 状态页都没有用户鉴权；服务端只做端口白名单。
 - 只提供 IPv6 传输；UDP-over-TCP 在高丢包/抖动线路上可能出现队头阻塞。
 - 未签名的 macOS 构建需要用户确认 Gatekeeper；正式分发建议使用自己的签名和公证。
+
+## License
+
+This project is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
