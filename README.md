@@ -24,6 +24,8 @@ UDP 按原始报文边界封装进 TCP；每个本地 UDP 来源会话单独对�
 - 服务端可按端口映射到指定的目标 `IP:port`，未配置时回退到 `127.0.0.1:<同端口>`。
 - Minecraft Bedrock NetherNet：可选把 SDP answer 的 UDP 候选地址改写为客户端本机 IPv4，使 WebRTC 数据走现有 TCP 隧道。
 - 客户端/服务端整体版本握手：两端的启动日志、状态 API 和配置响应都显示版本号。
+- 按 `minClientVersion` 过滤配置：服务端只向客户端下发其版本支持的转发项。
+- Web 状态页可以广播一段字符串，所有在线新版客户端会在下一次心跳时打印到控制台。
 - 客户端持久心跳连接，按 `p` 显示/隐藏最近 10 次心跳的平均 RTT。
 - 服务端 Web 状态页：按客户端汇总延迟，按客户端分组展示当前活动连接。
 - 旧版客户端兼容；没有心跳的旧客户端不显示延迟。
@@ -111,12 +113,14 @@ game-tunnel-client-macos-universal   # 在 macOS 上由 client-macos-universal �
       "name": "Example UDP 1",
       "tcpPorts": [],
       "udpPorts": [9000],
+      "minClientVersion": "0.1.0",
       "password": "change-me"
     },
     {
       "name": "Example UDP 2",
       "tcpPorts": [],
       "udpPorts": [9001],
+      "minClientVersion": "0.1.0",
       "password": "change-me"
     }
   ]
@@ -129,6 +133,7 @@ game-tunnel-client-macos-universal   # 在 macOS 上由 client-macos-universal �
 - `webListen`：可选，Web 状态页监听地址，格式 `host:port`；留空则不启动 Web 服务。
 - `showPassword`：`true` 时客户端收到的列表包含真实 `password`；`false` 时改写为 `有`/`无`（有密码为 `有`，无密码为 `无`）。
 - `forwards`：每个服务有名称、TCP 端口列表、UDP 端口列表、可选游戏密码和可选的 `overrideType`。同一份配置可以放多个使用相同 `overrideType` 的 forward，只要端口不冲突。
+- `minClientVersion`：每个 forward 支持的最低客户端版本（`major.minor.patch`）；留空按 `0.1.0`。客户端请求配置时携带版本，服务端只返回 `minClientVersion <= 客户端版本` 的 forward；Minecraft forward 应设为 `0.4.0`。
 - `tcpTargets` / `udpTargets`：可选的服务器内部映射，键是 `forwards` 中已声明的监听端口，值是目标 `IP:port`（必须是 IP 字面量）。没有映射的端口默认转发到 `127.0.0.1:<同端口>`。这些映射和 `webListen` 不会出现在下发给客户端的 JSON 中。
 - 所有端口要求 `1..65535`。同一协议下同一端口不能出现在多个服务里；同一端口可以同时出现在 TCP 和 UDP 列表里。
 - `overrideType`：可选的协议感知转发类型；留空是原始 TCP/UDP 直转，目前支持的值为 `"minecraft"`（Minecraft Bedrock 26.60+ NetherNet）。这类 forward 必须恰好有一个 TCP 信令端口、至少一个 UDP 端口，并且 `udpPorts` 要包含这个 TCP 信令端口。例如：
@@ -138,7 +143,8 @@ game-tunnel-client-macos-universal   # 在 macOS 上由 client-macos-universal �
     "name": "Minecraft Bedrock",
     "tcpPorts": [19132],
     "udpPorts": [19132, 19133, 19134],
-    "overrideType": "minecraft"
+    "overrideType": "minecraft",
+    "minClientVersion": "0.4.0"
   }
   ```
 
@@ -173,6 +179,7 @@ sudo journalctl -u game-tunnel -f
 - 转发映射（监听端口 → 目标 `IP:port`）。
 - 按客户端地址汇总的平均延迟（最近 10 次心跳）、最近延迟、心跳次数和最近心跳时间。
 - “当前活动连接”按客户端分组，列出心跳/UDP/TCP、端口、目标、开始时间、持续时间和心跳详情。
+- 页面上的“广播消息”表单会调用 `POST /api/broadcast`（JSON：`{"message":"..."}`）；消息最长 512 字节，所有当时在线且运行新版客户端的连接会在下一次心跳时在控制台打印一次。广播不持久化，也不发给之后才连上的客户端。
 
 JSON 接口为 `GET /api/status`，包含 `clients` 数组和 `connections` 数组。页面不显示游戏密码，**没有登录鉴权**；只应在受信任内网或本机访问，不要把 `webListen` 暴露到公网。
 
@@ -247,7 +254,17 @@ game-tunnel-client-macos-amd64       Intel
 
 客户端和服务端共用 `internal/buildinfo.Version`（当前 **0.4.0**），两端启动日志会打印它。服务端 `/api/status` 的 `serverVersion` 和配置响应的 `serverVersion` 供客户端显示；状态页同时显示每个客户端的 `clientVersion`。
 
-客户端启动时先用协议 Kind 7（`KindHello`）发送自己的版本，服务端记录并在日志打印 `client hello ... version`，响应中返回服务端版本。`KindHello` 是新增消息，不改变原协议头的 `version=1`；普通转发、心跳、配置请求保持兼容。
+客户端启动时先用协议 Kind 7（`KindHello`）发送自己的版本，服务端记录并在日志打印 `client hello ... version`，响应中返回服务端版本。随后客户端请求配置时用 Kind 8（`KindConfigClientVersion`）再次携带客户端版本；服务端只返回兼容该版本的 forward，并在响应中给出 `serverVersion`。历史客户端使用不带版本载荷的旧 `KindConfig` 时，服务端按默认 `0.1.0` 处理，因此会收到 Palworld/Don't Starve 等最低版本为 `0.1.0` 的服务，但不会收到最低版本为 `0.4.0` 的 Minecraft。原协议头 `version=1` 以及普通心跳/转发请求保持兼容。
+
+## 广播
+
+状态页的“广播消息”表单调用 `POST /api/broadcast`：
+
+```json
+{"message":"现在进行服务器维护，请 5 分钟后重新连接"}
+```
+
+成功返回 `{"ok":true,"id":1}`。消息会去掉首尾空白，要求 1–512 字节且不含控制字符（换行、回车和制表符除外）。服务端把消息放进内存广播队列；每条在线的心跳连接在下一次心跳响应中取走一条并打印到控制台（同时写客户端日志），同一条消息对同一连接只打印一次。广播不持久化，重连或后来才连接的客户端不会收到旧消息；旧客户端会忽略心跳响应中的 payload。当前客户端版本 0.4.0 已支持。
 
 ## 日志与安全
 

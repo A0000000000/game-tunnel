@@ -68,6 +68,10 @@ const (
 	KindNetherNetTCP Kind = 6
 	// KindHello exchanges the overall client and server versions.
 	KindHello Kind = 7
+	// KindConfigClientVersion is a config request carrying the client's
+	// overall version immediately after the request header. The legacy
+	// KindConfig request has no version and is treated as 0.1.0.
+	KindConfigClientVersion Kind = 8
 )
 
 // String returns a human-readable name for the kind.
@@ -87,6 +91,8 @@ func (k Kind) String() string {
 		return "nethernet-tcp"
 	case KindHello:
 		return "hello"
+	case KindConfigClientVersion:
+		return "config-versioned"
 	default:
 		return fmt.Sprintf("kind(%d)", k)
 	}
@@ -106,11 +112,11 @@ const (
 
 // WriteRequest writes a request header to w.
 func WriteRequest(w io.Writer, kind Kind, port uint16) error {
-	if kind < KindConfig || kind > KindHello {
+	if kind < KindConfig || kind > KindConfigClientVersion {
 		return fmt.Errorf("invalid request kind %d", kind)
 	}
 	switch kind {
-	case KindConfig, KindPing, KindHeartbeat, KindHello:
+	case KindConfig, KindPing, KindHeartbeat, KindHello, KindConfigClientVersion:
 		if port != 0 {
 			return errors.New("request must use port 0")
 		}
@@ -142,11 +148,11 @@ func ReadRequest(r io.Reader) (Request, error) {
 	}
 	kind := Kind(buf[5])
 	port := binary.BigEndian.Uint16(buf[6:8])
-	if kind < KindConfig || kind > KindHello {
+	if kind < KindConfig || kind > KindConfigClientVersion {
 		return Request{}, fmt.Errorf("unknown request kind %d", kind)
 	}
 	switch kind {
-	case KindConfig, KindPing, KindHeartbeat, KindHello:
+	case KindConfig, KindPing, KindHeartbeat, KindHello, KindConfigClientVersion:
 		if port != 0 {
 			return Request{}, errors.New("request has a non-zero port")
 		}
@@ -247,11 +253,24 @@ const MaxVersionLength = 128
 
 // WriteHelloRequest writes a hello request with the client's overall version.
 func WriteHelloRequest(w io.Writer, clientVersion string) error {
-	if clientVersion == "" || len(clientVersion) > MaxVersionLength {
-		return fmt.Errorf("client version must contain 1..%d bytes", MaxVersionLength)
-	}
 	if err := WriteRequest(w, KindHello, 0); err != nil {
 		return err
+	}
+	return writeClientVersion(w, clientVersion)
+}
+
+// WriteConfigRequest writes a config request carrying the client's overall
+// version.
+func WriteConfigRequest(w io.Writer, clientVersion string) error {
+	if err := WriteRequest(w, KindConfigClientVersion, 0); err != nil {
+		return err
+	}
+	return writeClientVersion(w, clientVersion)
+}
+
+func writeClientVersion(w io.Writer, clientVersion string) error {
+	if clientVersion == "" || len(clientVersion) > MaxVersionLength {
+		return fmt.Errorf("client version must contain 1..%d bytes", MaxVersionLength)
 	}
 	var size [2]byte
 	binary.BigEndian.PutUint16(size[:], uint16(len(clientVersion)))
@@ -261,9 +280,9 @@ func WriteHelloRequest(w io.Writer, clientVersion string) error {
 	return writeAll(w, []byte(clientVersion))
 }
 
-// ReadHelloClientVersion reads the length-prefixed client version that follows
-// a hello request header.
-func ReadHelloClientVersion(r io.Reader) (string, error) {
+// ReadClientVersion reads the length-prefixed client version that follows a
+// hello or versioned-config request header.
+func ReadClientVersion(r io.Reader) (string, error) {
 	var size [2]byte
 	if _, err := io.ReadFull(r, size[:]); err != nil {
 		return "", err
@@ -277,6 +296,12 @@ func ReadHelloClientVersion(r io.Reader) (string, error) {
 		return "", err
 	}
 	return string(payload), nil
+}
+
+// ReadHelloClientVersion is kept as an alias for callers that specifically
+// read a hello request.
+func ReadHelloClientVersion(r io.Reader) (string, error) {
+	return ReadClientVersion(r)
 }
 
 // WriteResponse writes a response header and its payload to w.

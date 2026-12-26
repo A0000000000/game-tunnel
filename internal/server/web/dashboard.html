@@ -54,6 +54,11 @@
     tr.group-row td { background: var(--bg); border-top: 2px solid var(--border); padding-top: 14px; }
     tr.group-row:first-child td { border-top: 0; }
     footer { color: var(--muted); font-size: 12px; margin-top: 20px; }
+    .broadcast-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .broadcast-form input { flex: 1 1 300px; min-width: 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg); color: var(--text); font: inherit; }
+    .broadcast-form button { padding: 9px 16px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+    .broadcast-form button:disabled { opacity: 0.6; cursor: wait; }
+    .broadcast-status { color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
@@ -94,6 +99,15 @@
       <thead><tr><th>类型</th><th>端口</th><th>目标</th><th>开始时间</th><th>持续时间</th><th>详情</th></tr></thead>
       <tbody id="connections"></tbody>
     </table>
+  </section>
+
+  <section class="panel">
+    <h2>广播消息</h2>
+    <form id="broadcastForm" class="broadcast-form">
+      <input id="broadcastMessage" type="text" maxlength="512" autocomplete="off" aria-label="广播消息" placeholder="输入要所有在线客户端打印的字符串（最多 512 字节）">
+      <button type="submit">广播</button>
+      <span id="broadcastStatus" class="broadcast-status" role="status"></span>
+    </form>
   </section>
 
   <footer>
@@ -275,6 +289,34 @@
       window.setTimeout(refresh, 2000);
     }
   }
+
+  const broadcastForm = document.getElementById("broadcastForm");
+  broadcastForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.getElementById("broadcastMessage");
+    const status = document.getElementById("broadcastStatus");
+    const button = broadcastForm.querySelector("button");
+    const message = input.value;
+    status.textContent = "";
+    button.disabled = true;
+    try {
+      const response = await fetch("api/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message })
+      });
+      if (!response.ok) {
+        throw new Error((await response.text()).trim() || "HTTP " + response.status);
+      }
+      const result = await response.json();
+      status.textContent = "已广播 #" + result.id + "，客户端会在下一次心跳时打印";
+      input.value = "";
+    } catch (error) {
+      status.textContent = "广播失败: " + error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   refresh();
 })();

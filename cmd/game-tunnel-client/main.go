@@ -188,6 +188,9 @@ func printForwardList(clientConfig config.ClientConfig) {
 		if forward.OverrideType != "" {
 			fmt.Printf("      覆盖处理: %s\n", forward.OverrideType)
 		}
+		if forward.MinClientVersion != "" {
+			fmt.Printf("      最低客户端版本: %s\n", forward.MinClientVersion)
+		}
 		passwordText := forward.Password
 		if passwordText == "" {
 			passwordText = config.PasswordAbsent
@@ -201,6 +204,9 @@ func printForwardList(clientConfig config.ClientConfig) {
 			formatPorts(forward.TCPPorts), formatPorts(forward.UDPPorts), passwordState)
 		if forward.OverrideType != "" {
 			logf("      覆盖处理: %s", forward.OverrideType)
+		}
+		if forward.MinClientVersion != "" {
+			logf("      最低客户端版本: %s", forward.MinClientVersion)
 		}
 	}
 }
@@ -298,7 +304,7 @@ func heartbeatLoop(ctx context.Context, serverAddr string) {
 				reportLast = samples[len(samples)-1]
 				reportAverage = averageRTT(samples)
 			}
-			rtt, err := heartbeat.RTT(probeCtx, reportLast, reportAverage)
+			rtt, broadcast, err := heartbeat.RTT(probeCtx, reportLast, reportAverage)
 			cancel()
 			if err != nil {
 				_ = heartbeat.Close()
@@ -309,6 +315,10 @@ func heartbeatLoop(ctx context.Context, serverAddr string) {
 				}
 				failing = true
 				continue
+			}
+			if broadcast != "" {
+				fmt.Printf("\n[服务端广播] %s\n", broadcast)
+				logf("服务端广播: %s", broadcast)
 			}
 			if failing {
 				if heartbeatVisible.Load() {

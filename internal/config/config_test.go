@@ -172,6 +172,47 @@ func TestMinecraftOverrideValidationAndClientView(t *testing.T) {
 	}
 }
 
+func TestClientViewForVersionFiltersByMinClientVersion(t *testing.T) {
+	cfg := ServerConfig{
+		ShowPassword: true,
+		Forwards: []Forward{
+			{Name: "Palworld", UDPPorts: []int{8211}, MinClientVersion: "0.1.0"},
+			{Name: "Don't Starve", UDPPorts: []int{10999}, MinClientVersion: "0.1.0"},
+			{Name: "Minecraft", TCPPorts: []int{19132}, UDPPorts: []int{19132}, OverrideType: OverrideTypeMinecraft, MinClientVersion: "0.4.0"},
+		},
+	}
+	for _, test := range []struct {
+		version string
+		want    []string
+	}{
+		{version: "", want: []string{"Palworld", "Don't Starve"}},
+		{version: "0.1.0", want: []string{"Palworld", "Don't Starve"}},
+		{version: "0.3.9", want: []string{"Palworld", "Don't Starve"}},
+		{version: "0.4.0", want: []string{"Palworld", "Don't Starve", "Minecraft"}},
+		{version: "0.10.0", want: []string{"Palworld", "Don't Starve", "Minecraft"}},
+	} {
+		view, err := cfg.ClientViewForVersion(test.version)
+		if err != nil {
+			t.Fatalf("ClientViewForVersion(%q): %v", test.version, err)
+		}
+		if len(view.Forwards) != len(test.want) {
+			t.Fatalf("ClientViewForVersion(%q) got %d forwards, want %v", test.version, len(view.Forwards), test.want)
+		}
+		for i, name := range test.want {
+			if view.Forwards[i].Name != name {
+				t.Fatalf("ClientViewForVersion(%q) forward[%d] = %q, want %q", test.version, i, view.Forwards[i].Name, name)
+			}
+		}
+	}
+	if _, err := cfg.ClientViewForVersion("not-a-version"); err == nil {
+		t.Fatal("invalid client version was accepted")
+	}
+	cfg.Forwards[2].MinClientVersion = "0.4"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("invalid minClientVersion was accepted")
+	}
+}
+
 func TestValidateRejectsBadPortsAndNames(t *testing.T) {
 	tests := []struct {
 		name string

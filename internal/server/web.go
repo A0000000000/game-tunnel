@@ -99,6 +99,7 @@ func (s *Server) webHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleDashboard)
 	mux.HandleFunc("/api/status", s.handleStatus)
+	mux.HandleFunc("/api/broadcast", s.handleBroadcast)
 	return mux
 }
 

@@ -316,8 +316,16 @@ func TestNewHidesPasswordWhenShowPasswordIsFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	view, err := server.cfg.ClientViewForVersion(buildinfo.Version)
+	if err != nil {
+		t.Fatalf("ClientViewForVersion: %v", err)
+	}
+	payload, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("marshal client config: %v", err)
+	}
 	var clientConfig config.ClientConfig
-	if err := json.Unmarshal(server.clientConfigJSON, &clientConfig); err != nil {
+	if err := json.Unmarshal(payload, &clientConfig); err != nil {
 		t.Fatalf("unmarshal client config: %v", err)
 	}
 	if len(clientConfig.Forwards) != 2 {
@@ -329,8 +337,8 @@ func TestNewHidesPasswordWhenShowPasswordIsFalse(t *testing.T) {
 	if clientConfig.Forwards[1].Password != config.PasswordAbsent {
 		t.Fatalf("passwordless item = %q, want %q", clientConfig.Forwards[1].Password, config.PasswordAbsent)
 	}
-	if bytes.Contains(server.clientConfigJSON, []byte("game-password")) {
-		t.Fatalf("real password is present in the client payload: %s", server.clientConfigJSON)
+	if bytes.Contains(payload, []byte("game-password")) {
+		t.Fatalf("real password is present in the client payload: %s", payload)
 	}
 }
 

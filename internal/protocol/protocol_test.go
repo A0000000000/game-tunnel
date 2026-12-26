@@ -24,6 +24,7 @@ func TestRequestRoundTrip(t *testing.T) {
 		{name: "heartbeat", kind: KindHeartbeat, port: 0},
 		{name: "hello", kind: KindHello, port: 0},
 		{name: "nethernet-tcp", kind: KindNetherNetTCP, port: 19132},
+		{name: "config-versioned", kind: KindConfigClientVersion, port: 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -195,6 +196,27 @@ func TestHelloRequestRoundTrip(t *testing.T) {
 	}
 	if err := WriteHelloRequest(&buf, strings.Repeat("x", MaxVersionLength+1)); err == nil {
 		t.Fatal("oversized hello version was accepted")
+	}
+}
+
+func TestVersionedConfigRequestRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteConfigRequest(&buf, "0.4.0"); err != nil {
+		t.Fatalf("WriteConfigRequest: %v", err)
+	}
+	request, err := ReadRequest(&buf)
+	if err != nil {
+		t.Fatalf("ReadRequest: %v", err)
+	}
+	if request.Kind != KindConfigClientVersion || request.Port != 0 {
+		t.Fatalf("request = %+v, want versioned config with port 0", request)
+	}
+	version, err := ReadClientVersion(&buf)
+	if err != nil {
+		t.Fatalf("ReadClientVersion: %v", err)
+	}
+	if version != "0.4.0" {
+		t.Fatalf("client version = %q, want 0.4.0", version)
 	}
 }
 

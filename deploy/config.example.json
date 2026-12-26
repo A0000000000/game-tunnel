@@ -12,12 +12,14 @@
       "name": "Example UDP 1",
       "tcpPorts": [],
       "udpPorts": [9000],
+      "minClientVersion": "0.1.0",
       "password": "example-password"
     },
     {
       "name": "Example UDP 2",
       "tcpPorts": [],
       "udpPorts": [9001, 9002],
+      "minClientVersion": "0.1.0",
       "password": "example-password"
     }
   ]

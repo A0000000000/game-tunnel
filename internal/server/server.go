@@ -30,7 +30,6 @@ const (
 type Server struct {
 	cfg               *config.ServerConfig
 	logger            *log.Logger
-	clientConfigJSON  []byte
 	tcpPorts          map[uint16]struct{}
 	udpPorts          map[uint16]struct{}
 	overridePorts     map[uint16]string
@@ -42,6 +41,10 @@ type Server struct {
 	conns          map[net.Conn]*connectionState
 	clientVersions map[string]string
 	closing        bool
+
+	broadcastMu  sync.Mutex
+	broadcastSeq uint64
+	broadcasts   []broadcastMessage
 }
 
 // connectionState is the server-side view exposed by the web dashboard. Its
@@ -67,12 +70,6 @@ func New(cfg *config.ServerConfig, logger *log.Logger) (*Server, error) {
 	if logger == nil {
 		logger = log.Default()
 	}
-	clientView := cfg.ClientView()
-	clientView.ServerVersion = buildinfo.Version
-	payload, err := json.Marshal(clientView)
-	if err != nil {
-		return nil, fmt.Errorf("marshal client config: %w", err)
-	}
 	minecraftUDPPorts := make(map[uint16]map[uint16]struct{})
 	for _, forward := range cfg.Forwards {
 		if forward.OverrideType != config.OverrideTypeMinecraft {
@@ -87,7 +84,6 @@ func New(cfg *config.ServerConfig, logger *log.Logger) (*Server, error) {
 	return &Server{
 		cfg:               cfg,
 		logger:            logger,
-		clientConfigJSON:  payload,
 		tcpPorts:          cfg.AllowedTCP(),
 		udpPorts:          cfg.AllowedUDP(),
 		overridePorts:     cfg.OverrideTCPPorts(),
@@ -257,7 +253,16 @@ func (s *Server) serveHeartbeat(conn net.Conn, kind protocol.Kind, initialReport
 		s.recordHeartbeatReport(conn, *initialReport)
 	}
 	s.noteHeartbeat(conn)
-	if err := protocol.WriteResponse(conn, protocol.StatusOK, nil); err != nil {
+	broadcastCursor := s.latestBroadcastID()
+	sendResponse := func() error {
+		var payload []byte
+		if id, text, ok := s.nextBroadcastAfter(broadcastCursor); ok {
+			broadcastCursor = id
+			payload = []byte(text)
+		}
+		return protocol.WriteResponse(conn, protocol.StatusOK, payload)
+	}
+	if err := sendResponse(); err != nil {
 		if !s.isClosing() {
 			s.logger.Printf("send heartbeat response to %s failed: %v", conn.RemoteAddr(), err)
 		}
@@ -284,7 +289,7 @@ func (s *Server) serveHeartbeat(conn net.Conn, kind protocol.Kind, initialReport
 			s.recordHeartbeatReport(conn, report)
 		}
 		s.noteHeartbeat(conn)
-		if err := protocol.WriteResponse(conn, protocol.StatusOK, nil); err != nil {
+		if err := sendResponse(); err != nil {
 			return
 		}
 	}
@@ -325,15 +330,38 @@ func (s *Server) handle(conn net.Conn) {
 	}
 
 	switch request.Kind {
-	case protocol.KindConfig:
-		s.setConnection(conn, protocol.KindConfig, 0, "")
-		if err := protocol.WriteResponse(conn, protocol.StatusOK, s.clientConfigJSON); err != nil {
+	case protocol.KindConfig, protocol.KindConfigClientVersion:
+		clientVersion := buildinfo.DefaultClientVersion
+		if request.Kind == protocol.KindConfigClientVersion {
+			clientVersion, err = protocol.ReadClientVersion(conn)
+			if err != nil {
+				s.writeError(conn, "client version is missing or invalid")
+				s.logger.Printf("config request from %s failed: read client version: %v", remote, err)
+				return
+			}
+		}
+		view, err := s.cfg.ClientViewForVersion(clientVersion)
+		if err != nil {
+			s.writeError(conn, "client version is invalid")
+			s.logger.Printf("config request from %s failed: %v", remote, err)
+			return
+		}
+		view.ServerVersion = buildinfo.Version
+		payload, err := json.Marshal(view)
+		if err != nil {
+			s.writeError(conn, "build config failed")
+			s.logger.Printf("marshal config for %s failed: %v", remote, err)
+			return
+		}
+		s.setClientVersion(remote, clientVersion)
+		s.setConnection(conn, request.Kind, 0, "")
+		if err := protocol.WriteResponse(conn, protocol.StatusOK, payload); err != nil {
 			if !s.isClosing() {
 				s.logger.Printf("send config to %s failed: %v", remote, err)
 			}
 			return
 		}
-		s.logger.Printf("config requested by %s", remote)
+		s.logger.Printf("config requested by %s (clientVersion %s, forwards %d)", remote, clientVersion, len(view.Forwards))
 
 	case protocol.KindPing:
 		// Legacy heartbeat clients send KindPing without a report payload.

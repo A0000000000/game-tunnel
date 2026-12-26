@@ -208,7 +208,11 @@ func TestHeartbeat(t *testing.T) {
 				serverResult <- fmt.Errorf("unexpected second report %+v", report)
 				return
 			}
-			if err := protocol.WriteResponse(conn, protocol.StatusOK, nil); err != nil {
+			var payload []byte
+			if i == 1 {
+				payload = []byte("测试广播")
+			}
+			if err := protocol.WriteResponse(conn, protocol.StatusOK, payload); err != nil {
 				serverResult <- err
 				return
 			}
@@ -228,9 +232,15 @@ func TestHeartbeat(t *testing.T) {
 		if i == 1 {
 			last, average = time.Millisecond, time.Millisecond
 		}
-		rtt, err := heartbeat.RTT(ctx, last, average)
+		rtt, broadcast, err := heartbeat.RTT(ctx, last, average)
 		if err != nil {
 			t.Fatalf("Heartbeat.RTT %d: %v", i+1, err)
+		}
+		if i == 0 && broadcast != "" {
+			t.Fatalf("Heartbeat.RTT %d got unexpected broadcast %q", i+1, broadcast)
+		}
+		if i == 1 && broadcast != "测试广播" {
+			t.Fatalf("Heartbeat.RTT %d broadcast = %q, want 测试广播", i+1, broadcast)
 		}
 		if rtt < 0 {
 			t.Fatalf("Heartbeat.RTT %d returned negative RTT %v", i+1, rtt)

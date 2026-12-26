@@ -91,7 +91,7 @@ func FetchConfig(ctx context.Context, serverAddr string) (config.ClientConfig, n
 	remote := conn.RemoteAddr()
 
 	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
-	if err := protocol.WriteRequest(conn, protocol.KindConfig, 0); err != nil {
+	if err := protocol.WriteConfigRequest(conn, buildinfo.Version); err != nil {
 		return config.ClientConfig{}, nil, fmt.Errorf("发送配置请求失败: %w", err)
 	}
 	status, payload, err := protocol.ReadResponse(conn)
@@ -160,9 +160,9 @@ func OpenHeartbeat(ctx context.Context, serverAddr string) (*Heartbeat, error) {
 // RTT sends one heartbeat on the persistent connection and measures the
 // application-level round-trip time. The report carries the previous measured
 // RTT values to the server; the TCP connection setup is not included.
-func (h *Heartbeat) RTT(ctx context.Context, lastRTT, averageRTT time.Duration) (time.Duration, error) {
+func (h *Heartbeat) RTT(ctx context.Context, lastRTT, averageRTT time.Duration) (time.Duration, string, error) {
 	if h == nil || h.conn == nil {
-		return 0, errors.New("heartbeat connection is closed")
+		return 0, "", errors.New("heartbeat connection is closed")
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = h.conn.SetDeadline(deadline)
@@ -175,21 +175,21 @@ func (h *Heartbeat) RTT(ctx context.Context, lastRTT, averageRTT time.Duration) 
 		LastRTT:    lastRTT,
 		AverageRTT: averageRTT,
 	}); err != nil {
-		return 0, fmt.Errorf("发送心跳失败: %w", err)
+		return 0, "", fmt.Errorf("发送心跳失败: %w", err)
 	}
 	status, payload, err := protocol.ReadResponse(h.conn)
 	elapsed := time.Since(start)
 	if err != nil {
-		return 0, fmt.Errorf("读取心跳响应失败: %w", err)
+		return 0, "", fmt.Errorf("读取心跳响应失败: %w", err)
 	}
 	if status != protocol.StatusOK {
 		message := strings.TrimSpace(string(payload))
 		if message == "" {
 			message = "unknown server error"
 		}
-		return 0, fmt.Errorf("服务端拒绝心跳: %s", message)
+		return 0, "", fmt.Errorf("服务端拒绝心跳: %s", message)
 	}
-	return elapsed, nil
+	return elapsed, string(payload), nil
 }
 
 // Close closes the persistent heartbeat connection.

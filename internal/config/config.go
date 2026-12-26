@@ -11,6 +11,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
+	"github.com/maoyanluo/game-tunnel/internal/versionutil"
 )
 
 // Client-facing password states used when the real password is hidden.
@@ -31,6 +34,10 @@ type Forward struct {
 	// the original raw TCP/UDP relay. Known override types are handled by
 	// IsSupportedOverrideType; "minecraft" is currently the only one.
 	OverrideType string `json:"overrideType,omitempty"`
+	// MinClientVersion is the oldest client version allowed to receive this
+	// forward. Empty is treated as 0.1.0 for compatibility with older server
+	// configurations. Minecraft override forwards normally require 0.4.0.
+	MinClientVersion string `json:"minClientVersion,omitempty"`
 }
 
 const (
@@ -52,6 +59,14 @@ func IsSupportedOverrideType(overrideType string) bool {
 // Bedrock override.
 func (f Forward) IsMinecraftOverride() bool {
 	return f.OverrideType == OverrideTypeMinecraft
+}
+
+// MinimumClientVersion returns the effective minimum client version.
+func (f Forward) MinimumClientVersion() string {
+	if f.MinClientVersion == "" {
+		return buildinfo.DefaultClientVersion
+	}
+	return f.MinClientVersion
 }
 
 // ServerConfig is the contents of the server configuration file.
@@ -213,6 +228,9 @@ func ValidateForwards(forwards []Forward) error {
 		if !IsSupportedOverrideType(forward.OverrideType) {
 			return fmt.Errorf("forward %q has unsupported overrideType %q", forward.Name, forward.OverrideType)
 		}
+		if forward.MinClientVersion != "" && !versionutil.IsValid(forward.MinClientVersion) {
+			return fmt.Errorf("forward %q has invalid minClientVersion %q (want major.minor.patch)", forward.Name, forward.MinClientVersion)
+		}
 		if forward.OverrideType == OverrideTypeMinecraft {
 			if len(forward.TCPPorts) != 1 || len(forward.UDPPorts) == 0 {
 				return fmt.Errorf("forward %q with overrideType %q must use one TCP port and at least one UDP port", forward.Name, forward.OverrideType)
@@ -248,10 +266,11 @@ func (c *ServerConfig) ClientView() ClientConfig {
 	view := ClientConfig{Forwards: make([]Forward, 0, len(c.Forwards))}
 	for _, forward := range c.Forwards {
 		copyForward := Forward{
-			Name:         forward.Name,
-			TCPPorts:     copyPorts(forward.TCPPorts),
-			UDPPorts:     copyPorts(forward.UDPPorts),
-			OverrideType: forward.OverrideType,
+			Name:             forward.Name,
+			TCPPorts:         copyPorts(forward.TCPPorts),
+			UDPPorts:         copyPorts(forward.UDPPorts),
+			OverrideType:     forward.OverrideType,
+			MinClientVersion: forward.MinClientVersion,
 		}
 		switch {
 		case forward.Password == "":
@@ -264,6 +283,27 @@ func (c *ServerConfig) ClientView() ClientConfig {
 		view.Forwards = append(view.Forwards, copyForward)
 	}
 	return view
+}
+
+// ClientViewForVersion returns only the forwards supported by clientVersion.
+// An empty version denotes a historical client and is treated as 0.1.0.
+func (c *ServerConfig) ClientViewForVersion(clientVersion string) (ClientConfig, error) {
+	if clientVersion == "" {
+		clientVersion = buildinfo.DefaultClientVersion
+	}
+	all := c.ClientView()
+	filtered := make([]Forward, 0, len(all.Forwards))
+	for i, forward := range c.Forwards {
+		cmp, err := versionutil.Compare(clientVersion, forward.MinimumClientVersion())
+		if err != nil {
+			return ClientConfig{}, fmt.Errorf("compare client version %q with forward %q: %w", clientVersion, forward.Name, err)
+		}
+		if cmp >= 0 {
+			filtered = append(filtered, all.Forwards[i])
+		}
+	}
+	all.Forwards = filtered
+	return all, nil
 }
 
 func copyPorts(ports []int) []int {
