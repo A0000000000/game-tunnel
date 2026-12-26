@@ -193,7 +193,7 @@
   }
 
   function render(data) {
-    document.getElementById("updated").textContent = "更新于 " + formatTime(data.time);
+    document.getElementById("updated").textContent = "服务端 " + data.serverVersion + " · 更新于 " + formatTime(data.time);
     document.getElementById("uptime").textContent = formatDuration(data.uptimeSeconds);
     document.getElementById("heartbeat").textContent = data.counts.heartbeat;
     document.getElementById("udp").textContent = data.counts.udp;
@@ -206,6 +206,12 @@
       const address = document.createElement("td");
       address.className = "mono";
       address.textContent = client.address;
+      if (client.clientVersion) {
+        const version = document.createElement("span");
+        version.className = "sub";
+        version.textContent = " · 客户端 " + client.clientVersion;
+        address.appendChild(version);
+      }
       appendRow(clients, [
         address,
         formatLatency(client.averageRttMs),

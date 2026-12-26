@@ -19,10 +19,11 @@ UDP 按原始报文边界封装进 TCP；每个本地 UDP 来源会话单独对�
 
 ## 功能
 
-- 配置下发的转发列表，客户端只监听 `127.0.0.1`。
+- 配置下发的转发列表；普通转发监听 `127.0.0.1`，Minecraft override 的 UDP 监听本机非回环 IPv4。
 - UDP/TCP 白名单转发。
 - 服务端可按端口映射到指定的目标 `IP:port`，未配置时回退到 `127.0.0.1:<同端口>`。
 - Minecraft Bedrock NetherNet：可选把 SDP answer 的 UDP 候选地址改写为客户端本机 IPv4，使 WebRTC 数据走现有 TCP 隧道。
+- 客户端/服务端整体版本握手：两端的启动日志、状态 API 和配置响应都显示版本号。
 - 客户端持久心跳连接，按 `p` 显示/隐藏最近 10 次心跳的平均 RTT。
 - 服务端 Web 状态页：按客户端汇总延迟，按客户端分组展示当前活动连接。
 - 旧版客户端兼容；没有心跳的旧客户端不显示延迟。
@@ -33,6 +34,7 @@ UDP 按原始报文边界封装进 TCP；每个本地 UDP 来源会话单独对�
 cmd/game-tunnel-server        服务端入口
 cmd/game-tunnel-client        客户端入口（Windows / macOS / Linux 源码）
 internal/protocol             请求、响应、UDP 帧、心跳上报
+internal/buildinfo            客户端/服务端共用的整体版本号
 internal/config               配置结构与校验
 internal/server               IPv6 监听、转发、心跳、Web 状态页
 internal/client               IPv6 检测、配置获取、本地监听、隧道
@@ -126,10 +128,21 @@ game-tunnel-client-macos-universal   # 在 macOS 上由 client-macos-universal �
 - `serverPort`：服务端监听的 IPv6 TCP 端口，必填。
 - `webListen`：可选，Web 状态页监听地址，格式 `host:port`；留空则不启动 Web 服务。
 - `showPassword`：`true` 时客户端收到的列表包含真实 `password`；`false` 时改写为 `有`/`无`（有密码为 `有`，无密码为 `无`）。
-- `forwards`：每个服务有名称、TCP 端口列表、UDP 端口列表、可选游戏密码。
+- `forwards`：每个服务有名称、TCP 端口列表、UDP 端口列表、可选游戏密码和可选的 `overrideType`。同一份配置可以放多个使用相同 `overrideType` 的 forward，只要端口不冲突。
 - `tcpTargets` / `udpTargets`：可选的服务器内部映射，键是 `forwards` 中已声明的监听端口，值是目标 `IP:port`（必须是 IP 字面量）。没有映射的端口默认转发到 `127.0.0.1:<同端口>`。这些映射和 `webListen` 不会出现在下发给客户端的 JSON 中。
 - 所有端口要求 `1..65535`。同一协议下同一端口不能出现在多个服务里；同一端口可以同时出现在 TCP 和 UDP 列表里。
-- `netherNet`：可选的布尔字段。为 `true` 时该服务必须恰好使用一个 TCP 信令端口、至少一个 UDP 端口，并且 `udpPorts` 要包含这个 TCP 信令端口。仅适用于 Minecraft Bedrock 26.60+ 的 NetherNet 信令；例如 BDS 配置 `server-udp-ports=19132-19151` 时，TCP 为 19132，`udpPorts` 列出 19132–19151。服务端只改写成功 SDP answer 中 UDP `a=candidate` 行的地址，把它们指向客户端的本机 IPv4，并保留每条候选原本的端口；仅改写 `udpPorts` 中声明的端口。`a=identity` 和 `a=fingerprint` 不变，不终止 DTLS。客户端会把所有列出的 UDP 端口绑定到本机非回环 IPv4，而 TCP 信令仍绑定 `127.0.0.1`。可用环境变量 `GAME_TUNNEL_LOCAL_IPV4` 指定本机 IPv4；默认自动选择默认路由的 IPv4。旧客户端会忽略该字段并继续走普通 TCP 转发（不会改写 SDP，远程 UDP 无法连通）。
+- `overrideType`：可选的协议感知转发类型；留空是原始 TCP/UDP 直转，目前支持的值为 `"minecraft"`（Minecraft Bedrock 26.60+ NetherNet）。这类 forward 必须恰好有一个 TCP 信令端口、至少一个 UDP 端口，并且 `udpPorts` 要包含这个 TCP 信令端口。例如：
+
+  ```json
+  {
+    "name": "Minecraft Bedrock",
+    "tcpPorts": [19132],
+    "udpPorts": [19132, 19133, 19134],
+    "overrideType": "minecraft"
+  }
+  ```
+
+  服务端只改写成功 SDP answer 中 UDP `a=candidate` 行的地址，指向客户端本机 IPv4，并保留每条候选原本的端口；只改写 `udpPorts` 中声明的端口。`a=identity` 和 `a=fingerprint` 不变，不终止 DTLS。客户端会把该 forward 的 UDP 端口绑定到本机非回环 IPv4，而 TCP 信令仍在 `127.0.0.1`。可用环境变量 `GAME_TUNNEL_LOCAL_IPV4` 指定本机 IPv4；默认自动选择默认路由的 IPv4。未知 `overrideType` 会被拒绝。
 - 服务端只转发列表内的端口；对未配置端口的转发请求会拒绝。
 
 **密码只是游戏服务器密码的展示信息，客户端不会用它做隧道鉴权，服务端也不校验它。** `showPassword=true` 时，任何能连接服务端的客户端都会拿到这个密码。不要把其他系统的密码填进这里。
@@ -182,7 +195,7 @@ JSON 接口为 `GET /api/status`，包含 `clients` 数组和 `connections` 数�
    ```
 
 3. 若构建时通过 `local.mk` 注入了默认地址，直接回车使用默认值；否则必须输入地址。
-4. 取得列表后在 `127.0.0.1` 监听配置的 TCP 端口。普通 UDP 端口也只在 `127.0.0.1`；标了 `netherNet` 的 UDP 端口改在本机非回环 IPv4 上监听，并在控制台打印地址。
+4. 取得列表后在 `127.0.0.1` 监听配置的 TCP 端口。普通 UDP 端口也只在 `127.0.0.1`；标了 `overrideType: "minecraft"` 的 UDP 端口改在本机非回环 IPv4 上监听，并在控制台打印地址。
 5. 游戏连接 `127.0.0.1` 上对应端口。按 `p` 显示/隐藏最近 10 次心跳的平均 RTT，按 `Ctrl+C` 退出。
 
 行为细节：
@@ -228,7 +241,13 @@ game-tunnel-client-macos-amd64       Intel
 
 客户端始终维持一条独立的心跳 TCP 连接，每秒发送一次心跳。新版客户端使用 `KindHeartbeat` 请求，并把上一轮的最近 RTT 和最近 10 次平均 RTT 上报给服务端；服务端 Web 页面据此显示延迟。心跳断开会自动重连，重连时清空旧样本。
 
-较早的、不带 RTT/心跳的客户端仍然兼容：协议版本仍为 1，普通 UDP/TCP 转发没有改变。旧客户端没有心跳时，Web 只能把它作为有活动游戏连接的客户端列出，延迟为空。NetherNet 转发会下发 `netherNet:true`；改版客户端使用协议 Kind 6 并在握手后携带本地 IPv4，服务端据此重写 SDP；旧客户端忽略该字段并使用原来的 Kind 3 原样转发，不会被破坏，但远程 NetherNet UDP 不会被打通。
+较早的、不带 RTT/心跳的客户端仍然兼容：协议版本仍为 1，普通 UDP/TCP 转发没有改变。旧客户端没有心跳时，Web 只能把它作为有活动游戏连接的客户端列出，延迟为空。Minecraft override 转发会下发 `overrideType:"minecraft"`；新版客户端使用协议 Kind 6 并在握手后携带本地 IPv4，服务端据此重写 SDP。旧客户端不认识 `overrideType`，仍按普通 TCP/UDP 转发处理，不会被破坏，但远程 Minecraft UDP 不会被打通。
+
+## 版本与握手
+
+客户端和服务端共用 `internal/buildinfo.Version`（当前 **0.4.0**），两端启动日志会打印它。服务端 `/api/status` 的 `serverVersion` 和配置响应的 `serverVersion` 供客户端显示；状态页同时显示每个客户端的 `clientVersion`。
+
+客户端启动时先用协议 Kind 7（`KindHello`）发送自己的版本，服务端记录并在日志打印 `client hello ... version`，响应中返回服务端版本。`KindHello` 是新增消息，不改变原协议头的 `version=1`；普通转发、心跳、配置请求保持兼容。
 
 ## 日志与安全
 

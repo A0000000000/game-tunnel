@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
@@ -33,6 +34,7 @@ func TestDashboardAndStatusAPI(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	server.startTime = time.Now().Add(-125 * time.Second)
+	server.clientVersions["pipe"] = "test-client-version"
 
 	heartbeatConn, heartbeatOther := net.Pipe()
 	defer heartbeatConn.Close()
@@ -93,6 +95,12 @@ func TestDashboardAndStatusAPI(t *testing.T) {
 	}
 	if client.Heartbeats != 2 || len(client.Connections) != 2 {
 		t.Fatalf("client data = %+v", client)
+	}
+	if client.ClientVersion != "test-client-version" {
+		t.Fatalf("clientVersion = %q, want test-client-version", client.ClientVersion)
+	}
+	if status.ServerVersion != buildinfo.Version {
+		t.Fatalf("serverVersion = %q, want %q", status.ServerVersion, buildinfo.Version)
 	}
 	if len(status.Forwards) != 1 || status.Forwards[0].UDPTargets["9000"] != "192.0.2.50:9000" {
 		t.Fatalf("unexpected forward data: %+v", status.Forwards)

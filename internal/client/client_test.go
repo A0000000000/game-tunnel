@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
 
@@ -63,6 +64,56 @@ func TestDiscoverLocalIPv4Override(t *testing.T) {
 	t.Setenv(LocalIPv4Env, "2001:db8::1")
 	if _, err := DiscoverLocalIPv4(); err == nil {
 		t.Fatal("IPv6 local IPv4 override was accepted")
+	}
+}
+
+func TestHandshakeVersion(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback is unavailable: %v", err)
+	}
+	defer listener.Close()
+
+	serverResult := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		defer conn.Close()
+		request, err := protocol.ReadRequest(conn)
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		if request.Kind != protocol.KindHello || request.Port != 0 {
+			serverResult <- fmt.Errorf("unexpected request %+v", request)
+			return
+		}
+		clientVersion, err := protocol.ReadHelloClientVersion(conn)
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		if clientVersion != buildinfo.Version {
+			serverResult <- fmt.Errorf("client version %q, want %q", clientVersion, buildinfo.Version)
+			return
+		}
+		serverResult <- protocol.WriteResponse(conn, protocol.StatusOK, []byte("9.8.7"))
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	version, err := HandshakeVersion(ctx, listener.Addr().String())
+	if err != nil {
+		t.Fatalf("HandshakeVersion: %v", err)
+	}
+	if version != "9.8.7" {
+		t.Fatalf("server version = %q, want 9.8.7", version)
+	}
+	if err := <-serverResult; err != nil {
+		t.Fatalf("handshake test server: %v", err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
@@ -32,14 +33,15 @@ type Server struct {
 	clientConfigJSON  []byte
 	tcpPorts          map[uint16]struct{}
 	udpPorts          map[uint16]struct{}
-	netherNetPorts    map[uint16]struct{}
-	netherNetUDPPorts map[uint16]map[uint16]struct{}
+	overridePorts     map[uint16]string
+	minecraftUDPPorts map[uint16]map[uint16]struct{}
 	startTime         time.Time
 
-	mu       sync.Mutex
-	listener net.Listener
-	conns    map[net.Conn]*connectionState
-	closing  bool
+	mu             sync.Mutex
+	listener       net.Listener
+	conns          map[net.Conn]*connectionState
+	clientVersions map[string]string
+	closing        bool
 }
 
 // connectionState is the server-side view exposed by the web dashboard. Its
@@ -65,20 +67,22 @@ func New(cfg *config.ServerConfig, logger *log.Logger) (*Server, error) {
 	if logger == nil {
 		logger = log.Default()
 	}
-	payload, err := json.Marshal(cfg.ClientView())
+	clientView := cfg.ClientView()
+	clientView.ServerVersion = buildinfo.Version
+	payload, err := json.Marshal(clientView)
 	if err != nil {
 		return nil, fmt.Errorf("marshal client config: %w", err)
 	}
-	netherNetUDPPorts := make(map[uint16]map[uint16]struct{})
+	minecraftUDPPorts := make(map[uint16]map[uint16]struct{})
 	for _, forward := range cfg.Forwards {
-		if !forward.NetherNet {
+		if forward.OverrideType != config.OverrideTypeMinecraft {
 			continue
 		}
 		udpPorts := make(map[uint16]struct{}, len(forward.UDPPorts))
 		for _, port := range forward.UDPPorts {
 			udpPorts[uint16(port)] = struct{}{}
 		}
-		netherNetUDPPorts[uint16(forward.TCPPorts[0])] = udpPorts
+		minecraftUDPPorts[uint16(forward.TCPPorts[0])] = udpPorts
 	}
 	return &Server{
 		cfg:               cfg,
@@ -86,9 +90,10 @@ func New(cfg *config.ServerConfig, logger *log.Logger) (*Server, error) {
 		clientConfigJSON:  payload,
 		tcpPorts:          cfg.AllowedTCP(),
 		udpPorts:          cfg.AllowedUDP(),
-		netherNetPorts:    cfg.NetherNetTCPPorts(),
-		netherNetUDPPorts: netherNetUDPPorts,
+		overridePorts:     cfg.OverrideTCPPorts(),
+		minecraftUDPPorts: minecraftUDPPorts,
 		conns:             make(map[net.Conn]*connectionState),
+		clientVersions:    make(map[string]string),
 	}, nil
 }
 
@@ -232,6 +237,16 @@ func (s *Server) recordHeartbeatReport(conn net.Conn, report protocol.HeartbeatR
 	}
 }
 
+func (s *Server) setClientVersion(remote, version string) {
+	host := remote
+	if parsedHost, _, err := net.SplitHostPort(remote); err == nil {
+		host = parsedHost
+	}
+	s.mu.Lock()
+	s.clientVersions[host] = version
+	s.mu.Unlock()
+}
+
 // serveHeartbeat keeps one heartbeat connection alive. kind is KindPing for
 // legacy clients (no report payload) or KindHeartbeat for clients that also
 // report their most recent RTT measurements.
@@ -294,17 +309,17 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		return
 	}
-	var netherNetIPv4 net.IP
+	var overrideIPv4 net.IP
 	if request.Kind == protocol.KindNetherNetTCP {
-		netherNetIPv4, err = protocol.ReadNetherNetTCPIPv4(conn)
+		overrideIPv4, err = protocol.ReadNetherNetTCPIPv4(conn)
 		if err != nil {
-			s.writeError(conn, "NetherNet local IPv4 is missing or invalid")
-			s.logger.Printf("NetherNet TCP %d from %s: invalid local IPv4: %v", request.Port, remote, err)
+			s.writeError(conn, "override local IPv4 is missing or invalid")
+			s.logger.Printf("Minecraft override TCP %d from %s: invalid local IPv4: %v", request.Port, remote, err)
 			return
 		}
-		if !validNetherNetClientIPv4(netherNetIPv4) {
-			s.writeError(conn, "NetherNet local IPv4 must be a usable non-loopback address")
-			s.logger.Printf("NetherNet TCP %d from %s: unusable local IPv4 %s", request.Port, remote, netherNetIPv4)
+		if !validNetherNetClientIPv4(overrideIPv4) {
+			s.writeError(conn, "override local IPv4 must be a usable non-loopback address")
+			s.logger.Printf("Minecraft override TCP %d from %s: unusable local IPv4 %s", request.Port, remote, overrideIPv4)
 			return
 		}
 	}
@@ -330,6 +345,19 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		}
 		s.serveHeartbeat(conn, protocol.KindHeartbeat, &report)
+
+	case protocol.KindHello:
+		clientVersion, err := protocol.ReadHelloClientVersion(conn)
+		if err != nil {
+			s.logger.Printf("hello from %s failed: %v", remote, err)
+			return
+		}
+		s.setClientVersion(remote, clientVersion)
+		s.setConnection(conn, protocol.KindHello, 0, "")
+		s.logger.Printf("client hello from %s: version %q", remote, clientVersion)
+		if err := protocol.WriteResponse(conn, protocol.StatusOK, []byte(buildinfo.Version)); err != nil && !s.isClosing() {
+			s.logger.Printf("send hello response to %s failed: %v", remote, err)
+		}
 
 	case protocol.KindUDP:
 		if _, allowed := s.udpPorts[request.Port]; !allowed {
@@ -360,9 +388,9 @@ func (s *Server) handle(conn net.Conn) {
 			return
 		}
 		if request.Kind == protocol.KindNetherNetTCP {
-			if _, enabled := s.netherNetPorts[request.Port]; !enabled {
-				s.writeError(conn, "NetherNet is not enabled for this TCP port")
-				s.logger.Printf("rejected NetherNet TCP %d from %s: forward is not enabled for NetherNet", request.Port, remote)
+			if overrideType, enabled := s.overridePorts[request.Port]; !enabled || overrideType != config.OverrideTypeMinecraft {
+				s.writeError(conn, "Minecraft override is not enabled for this TCP port")
+				s.logger.Printf("rejected Minecraft override TCP %d from %s: forward is not enabled for overrideType %q", request.Port, remote, overrideType)
 				return
 			}
 		}
@@ -385,8 +413,8 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		s.setConnection(conn, request.Kind, request.Port, targetAddress)
 		if request.Kind == protocol.KindNetherNetTCP {
-			s.logger.Printf("NetherNet TCP %s -> %s, local IPv4 %s, port %d", remote, targetAddress, netherNetIPv4, request.Port)
-			relayNetherNetTCP(conn, target, netherNetIPv4, s.netherNetUDPPorts[request.Port], s.logger)
+			s.logger.Printf("Minecraft override TCP %s -> %s, local IPv4 %s, port %d", remote, targetAddress, overrideIPv4, request.Port)
+			relayNetherNetTCP(conn, target, overrideIPv4, s.minecraftUDPPorts[request.Port], s.logger)
 		} else {
 			s.logger.Printf("TCP %s -> %s", remote, targetAddress)
 			relayTCP(conn, target)

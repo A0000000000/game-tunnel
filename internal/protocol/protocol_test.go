@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,6 +22,8 @@ func TestRequestRoundTrip(t *testing.T) {
 		{name: "tcp", kind: KindTCP, port: 25565},
 		{name: "ping", kind: KindPing, port: 0},
 		{name: "heartbeat", kind: KindHeartbeat, port: 0},
+		{name: "hello", kind: KindHello, port: 0},
+		{name: "nethernet-tcp", kind: KindNetherNetTCP, port: 19132},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -69,6 +72,10 @@ func TestRequestRejectsMalformedHeaders(t *testing.T) {
 		}},
 		{name: "heartbeat with port", change: func(b []byte) {
 			b[5] = byte(KindHeartbeat)
+			binary.BigEndian.PutUint16(b[6:8], 1234)
+		}},
+		{name: "hello with port", change: func(b []byte) {
+			b[5] = byte(KindHello)
 			binary.BigEndian.PutUint16(b[6:8], 1234)
 		}},
 	}
@@ -161,6 +168,33 @@ func TestNetherNetRequestRejectsInvalidAddress(t *testing.T) {
 	ip, err := ReadNetherNetTCPIPv4(bytes.NewReader([]byte{0, 0, 0, 0}))
 	if err == nil || ip != nil {
 		t.Fatalf("ReadNetherNetTCPIPv4 returned ip=%v err=%v for an unspecified address", ip, err)
+	}
+}
+
+func TestHelloRequestRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteHelloRequest(&buf, "0.4.0"); err != nil {
+		t.Fatalf("WriteHelloRequest: %v", err)
+	}
+	request, err := ReadRequest(&buf)
+	if err != nil {
+		t.Fatalf("ReadRequest: %v", err)
+	}
+	if request.Kind != KindHello || request.Port != 0 {
+		t.Fatalf("request = %+v, want hello with port 0", request)
+	}
+	version, err := ReadHelloClientVersion(&buf)
+	if err != nil {
+		t.Fatalf("ReadHelloClientVersion: %v", err)
+	}
+	if version != "0.4.0" {
+		t.Fatalf("client version = %q, want 0.4.0", version)
+	}
+	if err := WriteHelloRequest(&buf, ""); err == nil {
+		t.Fatal("empty hello version was accepted")
+	}
+	if err := WriteHelloRequest(&buf, strings.Repeat("x", MaxVersionLength+1)); err == nil {
+		t.Fatal("oversized hello version was accepted")
 	}
 }
 

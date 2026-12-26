@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
@@ -111,6 +112,36 @@ func FetchConfig(ctx context.Context, serverAddr string) (config.ClientConfig, n
 	return clientConfig, remote, nil
 }
 
+// HandshakeVersion exchanges the overall client and server versions. The
+// server records the client's version from this hello request.
+func HandshakeVersion(ctx context.Context, serverAddr string) (string, error) {
+	conn, err := dialIPv6(ctx, serverAddr)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := protocol.WriteHelloRequest(conn, buildinfo.Version); err != nil {
+		return "", fmt.Errorf("发送版本握手失败: %w", err)
+	}
+	status, payload, err := protocol.ReadResponse(conn)
+	if err != nil {
+		return "", fmt.Errorf("读取版本握手响应失败: %w", err)
+	}
+	if status != protocol.StatusOK {
+		message := strings.TrimSpace(string(payload))
+		if message == "" {
+			message = "unknown server error"
+		}
+		return "", fmt.Errorf("服务端拒绝版本握手: %s", message)
+	}
+	serverVersion := strings.TrimSpace(string(payload))
+	if serverVersion == "" {
+		return "", errors.New("服务端版本响应为空")
+	}
+	return serverVersion, nil
+}
+
 // Heartbeat is a persistent IPv6 TCP control connection used to measure RTT
 // to the tunnel server without opening a new TCP connection for every sample.
 type Heartbeat struct {
@@ -183,7 +214,7 @@ func Run(ctx context.Context, serverAddr string, clientConfig config.ClientConfi
 	var netherNetIPv4 net.IP
 	netherNetPorts := make(map[uint16]struct{})
 	for _, forward := range clientConfig.Forwards {
-		if !forward.NetherNet {
+		if !forward.IsMinecraftOverride() {
 			continue
 		}
 		for _, port := range forward.TCPPorts {
@@ -213,7 +244,7 @@ func Run(ctx context.Context, serverAddr string, clientConfig config.ClientConfi
 
 	started := 0
 	for _, forward := range clientConfig.Forwards {
-		if forward.NetherNet && netherNetIPv4 == nil {
+		if forward.IsMinecraftOverride() && netherNetIPv4 == nil {
 			logger.Printf("跳过 NetherNet 服务 %q: 没有可用的本地 IPv4 地址", forward.Name)
 			continue
 		}
@@ -229,7 +260,7 @@ func Run(ctx context.Context, serverAddr string, clientConfig config.ClientConfi
 		for _, port := range forward.UDPPorts {
 			port16 := uint16(port)
 			bindIP := net.IPv4(127, 0, 0, 1)
-			if forward.NetherNet {
+			if forward.IsMinecraftOverride() {
 				bindIP = netherNetIPv4
 			}
 			if err := mgr.startUDP(port16, forward.Name, bindIP); err != nil {

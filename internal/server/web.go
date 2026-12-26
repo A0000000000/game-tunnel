@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
 
@@ -47,6 +48,7 @@ type statusConnection struct {
 
 type statusClient struct {
 	Address         string             `json:"address"`
+	ClientVersion   string             `json:"clientVersion,omitempty"`
 	LastRTTMs       *float64           `json:"lastRttMs,omitempty"`
 	AverageRTTMs    *float64           `json:"averageRttMs,omitempty"`
 	Heartbeats      uint64             `json:"heartbeats"`
@@ -60,6 +62,7 @@ type statusResponse struct {
 	UptimeSeconds int64              `json:"uptimeSeconds"`
 	ServerPort    int                `json:"serverPort"`
 	WebListen     string             `json:"webListen,omitempty"`
+	ServerVersion string             `json:"serverVersion"`
 	Forwards      []statusForward    `json:"forwards"`
 	Counts        statusCounts       `json:"counts"`
 	UniqueClients int                `json:"uniqueClients"`
@@ -170,6 +173,10 @@ func (s *Server) status() statusResponse {
 	for _, state := range s.conns {
 		states = append(states, *state)
 	}
+	clientVersions := make(map[string]string, len(s.clientVersions))
+	for host, version := range s.clientVersions {
+		clientVersions[host] = version
+	}
 	s.mu.Unlock()
 
 	var counts statusCounts
@@ -223,8 +230,9 @@ func (s *Server) status() statusResponse {
 		client := clientsByAddress[host]
 		if client == nil {
 			client = &statusClient{
-				Address:     host,
-				Connections: make([]statusConnection, 0),
+				Address:       host,
+				ClientVersion: clientVersions[host],
+				Connections:   make([]statusConnection, 0),
 			}
 			clientsByAddress[host] = client
 		}
@@ -280,6 +288,7 @@ func (s *Server) status() statusResponse {
 		UptimeSeconds: uptime,
 		ServerPort:    s.cfg.ServerPort,
 		WebListen:     s.cfg.WebListen,
+		ServerVersion: buildinfo.Version,
 		Forwards:      forwards,
 		Counts:        counts,
 		UniqueClients: len(clients),

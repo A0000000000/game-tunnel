@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/protocol"
 )
@@ -142,8 +143,32 @@ func TestServerConfigAndRelays(t *testing.T) {
 		if len(clientConfig.Forwards) != 1 {
 			t.Fatalf("forwards = %d, want 1", len(clientConfig.Forwards))
 		}
+		if clientConfig.ServerVersion != buildinfo.Version {
+			t.Fatalf("serverVersion = %q, want %q", clientConfig.ServerVersion, buildinfo.Version)
+		}
 		if clientConfig.Forwards[0].Password != "game-password" {
 			t.Fatalf("password = %q, want game-password", clientConfig.Forwards[0].Password)
+		}
+	})
+
+	t.Run("hello exchanges versions", func(t *testing.T) {
+		conn := dialServer(t, address)
+		defer conn.Close()
+		if err := protocol.WriteHelloRequest(conn, "test-client-version"); err != nil {
+			t.Fatalf("WriteHelloRequest: %v", err)
+		}
+		status, payload, err := protocol.ReadResponse(conn)
+		if err != nil {
+			t.Fatalf("ReadResponse: %v", err)
+		}
+		if status != protocol.StatusOK || string(payload) != buildinfo.Version {
+			t.Fatalf("hello response status=%d payload=%q, want OK %q", status, payload, buildinfo.Version)
+		}
+		server.mu.Lock()
+		gotClientVersion := server.clientVersions["::1"]
+		server.mu.Unlock()
+		if gotClientVersion != "test-client-version" {
+			t.Fatalf("recorded client version = %q, want test-client-version", gotClientVersion)
 		}
 	})
 

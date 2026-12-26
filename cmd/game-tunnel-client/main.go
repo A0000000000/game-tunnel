@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/client"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/logging"
@@ -45,10 +46,10 @@ func main() {
 		fileLogger.Printf("日志文件: %s", logPath)
 	}
 
-	fmt.Println("game-tunnel 客户端")
+	fmt.Printf("game-tunnel 客户端 %s\n", buildinfo.Version)
 	fmt.Println("本地 IPv4 端口 -> IPv6 TCP 隧道 -> 游戏服务")
 	fmt.Println()
-	logf("=== game-tunnel 客户端启动 ===")
+	logf("=== game-tunnel 客户端 %s 启动 ===", buildinfo.Version)
 
 	ipv6Address, ok := client.CheckIPv6()
 	if !ok {
@@ -78,6 +79,13 @@ func main() {
 	fmt.Printf("正在连接 IPv6 服务端 %s ...\n", serverAddr)
 	logf("正在连接 IPv6 服务端 %s ...", serverAddr)
 	fetchCtx, cancelFetch := context.WithTimeout(ctx, 15*time.Second)
+	serverVersion, err := client.HandshakeVersion(fetchCtx, serverAddr)
+	if err != nil {
+		cancelFetch()
+		fail("版本握手失败: %v", err)
+	}
+	fmt.Printf("服务端版本: %s\n", serverVersion)
+	logf("服务端版本: %s", serverVersion)
 	clientConfig, remote, err := client.FetchConfig(fetchCtx, serverAddr)
 	cancelFetch()
 	if err != nil {
@@ -103,7 +111,7 @@ func main() {
 	if err != nil {
 		fail("客户端运行失败: %v", err)
 	}
-	logf("=== 客户端退出 ===")
+	logf("=== 客户端 %s 退出 ===", buildinfo.Version)
 }
 
 // fail prints a fatal error. When the exe was double-clicked there are no
@@ -177,6 +185,9 @@ func printForwardList(clientConfig config.ClientConfig) {
 		fmt.Printf("  [%d] %s\n", i+1, forward.Name)
 		fmt.Printf("      TCP: %s\n", formatPorts(forward.TCPPorts))
 		fmt.Printf("      UDP: %s\n", formatPorts(forward.UDPPorts))
+		if forward.OverrideType != "" {
+			fmt.Printf("      覆盖处理: %s\n", forward.OverrideType)
+		}
 		passwordText := forward.Password
 		if passwordText == "" {
 			passwordText = config.PasswordAbsent
@@ -188,6 +199,9 @@ func printForwardList(clientConfig config.ClientConfig) {
 		}
 		logf("  [%d] %s TCP=%s UDP=%s 密码=%s", i+1, forward.Name,
 			formatPorts(forward.TCPPorts), formatPorts(forward.UDPPorts), passwordState)
+		if forward.OverrideType != "" {
+			logf("      覆盖处理: %s", forward.OverrideType)
+		}
 	}
 }
 

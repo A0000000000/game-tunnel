@@ -254,10 +254,10 @@ func TestServerNetherNetSDPRewrite(t *testing.T) {
 		ServerPort:   serverPort,
 		ShowPassword: true,
 		Forwards: []config.Forward{{
-			Name:      "Minecraft",
-			TCPPorts:  []int{port},
-			UDPPorts:  []int{port, 19132},
-			NetherNet: true,
+			Name:         "Minecraft",
+			TCPPorts:     []int{port},
+			UDPPorts:     []int{port, 19132},
+			OverrideType: config.OverrideTypeMinecraft,
 		}},
 	}
 	if err := cfg.Validate(); err != nil {

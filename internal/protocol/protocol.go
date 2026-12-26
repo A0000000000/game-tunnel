@@ -15,6 +15,8 @@
 // before its empty OK response; one connection may carry many heartbeats.
 // A NetherNet TCP request has no extra request payload at the protocol layer,
 // but carries the client's 4-byte local IPv4 address before the response.
+// A hello request has no port and carries a length-prefixed client version
+// string; its OK response payload is the server version string.
 // After a successful UDP handshake both directions carry length-prefixed
 // datagrams. After a successful TCP handshake the connection becomes a raw
 // byte stream.
@@ -64,6 +66,8 @@ const (
 	// After the request header, the client sends its local IPv4 address; the
 	// server uses it when rewriting SDP candidates in the HTTP response.
 	KindNetherNetTCP Kind = 6
+	// KindHello exchanges the overall client and server versions.
+	KindHello Kind = 7
 )
 
 // String returns a human-readable name for the kind.
@@ -81,6 +85,8 @@ func (k Kind) String() string {
 		return "heartbeat"
 	case KindNetherNetTCP:
 		return "nethernet-tcp"
+	case KindHello:
+		return "hello"
 	default:
 		return fmt.Sprintf("kind(%d)", k)
 	}
@@ -100,11 +106,11 @@ const (
 
 // WriteRequest writes a request header to w.
 func WriteRequest(w io.Writer, kind Kind, port uint16) error {
-	if kind < KindConfig || kind > KindNetherNetTCP {
+	if kind < KindConfig || kind > KindHello {
 		return fmt.Errorf("invalid request kind %d", kind)
 	}
 	switch kind {
-	case KindConfig, KindPing, KindHeartbeat:
+	case KindConfig, KindPing, KindHeartbeat, KindHello:
 		if port != 0 {
 			return errors.New("request must use port 0")
 		}
@@ -136,11 +142,11 @@ func ReadRequest(r io.Reader) (Request, error) {
 	}
 	kind := Kind(buf[5])
 	port := binary.BigEndian.Uint16(buf[6:8])
-	if kind < KindConfig || kind > KindNetherNetTCP {
+	if kind < KindConfig || kind > KindHello {
 		return Request{}, fmt.Errorf("unknown request kind %d", kind)
 	}
 	switch kind {
-	case KindConfig, KindPing, KindHeartbeat:
+	case KindConfig, KindPing, KindHeartbeat, KindHello:
 		if port != 0 {
 			return Request{}, errors.New("request has a non-zero port")
 		}
@@ -233,6 +239,44 @@ func ReadNetherNetTCPIPv4(r io.Reader) (net.IP, error) {
 		return nil, errors.New("nethernet local IPv4 address is unspecified")
 	}
 	return ip, nil
+}
+
+// MaxVersionLength bounds the client version string carried by a hello
+// request.
+const MaxVersionLength = 128
+
+// WriteHelloRequest writes a hello request with the client's overall version.
+func WriteHelloRequest(w io.Writer, clientVersion string) error {
+	if clientVersion == "" || len(clientVersion) > MaxVersionLength {
+		return fmt.Errorf("client version must contain 1..%d bytes", MaxVersionLength)
+	}
+	if err := WriteRequest(w, KindHello, 0); err != nil {
+		return err
+	}
+	var size [2]byte
+	binary.BigEndian.PutUint16(size[:], uint16(len(clientVersion)))
+	if err := writeAll(w, size[:]); err != nil {
+		return err
+	}
+	return writeAll(w, []byte(clientVersion))
+}
+
+// ReadHelloClientVersion reads the length-prefixed client version that follows
+// a hello request header.
+func ReadHelloClientVersion(r io.Reader) (string, error) {
+	var size [2]byte
+	if _, err := io.ReadFull(r, size[:]); err != nil {
+		return "", err
+	}
+	length := int(binary.BigEndian.Uint16(size[:]))
+	if length == 0 || length > MaxVersionLength {
+		return "", fmt.Errorf("client version length %d is outside 1..%d", length, MaxVersionLength)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return "", err
+	}
+	return string(payload), nil
 }
 
 // WriteResponse writes a response header and its payload to w.

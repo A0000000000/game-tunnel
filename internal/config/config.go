@@ -27,14 +27,31 @@ type Forward struct {
 	TCPPorts []int  `json:"tcpPorts"`
 	UDPPorts []int  `json:"udpPorts"`
 	Password string `json:"password,omitempty"`
-	// NetherNet enables the Minecraft Bedrock NetherNet path. The service
-	// must use one TCP signaling port and one or more UDP gameplay ports; the
-	// TCP port must also be listed in UDPPorts. The server rewrites the SDP
-	// answer to the client's local IPv4 address while preserving each
-	// candidate's configured UDP port. The client binds all listed UDP ports
-	// on the local IPv4 instead of only on loopback. Older clients ignore
-	// this field and keep using the raw TCP forward path.
-	NetherNet bool `json:"netherNet,omitempty"`
+	// OverrideType selects a protocol-aware forwarding behavior. Empty means
+	// the original raw TCP/UDP relay. Known override types are handled by
+	// IsSupportedOverrideType; "minecraft" is currently the only one.
+	OverrideType string `json:"overrideType,omitempty"`
+}
+
+const (
+	// OverrideTypeMinecraft enables the Minecraft Bedrock NetherNet path.
+	// It requires one TCP signaling port and at least one UDP gameplay port
+	// that includes the TCP port. The server rewrites SDP answers to the
+	// client's local IPv4 and preserves each candidate's UDP port; the client
+	// binds those UDP ports on the local IPv4.
+	OverrideTypeMinecraft = "minecraft"
+)
+
+// IsSupportedOverrideType reports whether this build knows the named
+// protocol-aware forwarding behavior.
+func IsSupportedOverrideType(overrideType string) bool {
+	return overrideType == "" || overrideType == OverrideTypeMinecraft
+}
+
+// IsMinecraftOverride reports whether this forward uses the Minecraft
+// Bedrock override.
+func (f Forward) IsMinecraftOverride() bool {
+	return f.OverrideType == OverrideTypeMinecraft
 }
 
 // ServerConfig is the contents of the server configuration file.
@@ -53,7 +70,8 @@ type ServerConfig struct {
 
 // ClientConfig is the subset of the configuration sent to clients.
 type ClientConfig struct {
-	Forwards []Forward `json:"forwards"`
+	ServerVersion string    `json:"serverVersion,omitempty"`
+	Forwards      []Forward `json:"forwards"`
 }
 
 // Load reads, parses, and validates a server configuration file.
@@ -192,9 +210,12 @@ func ValidateForwards(forwards []Forward) error {
 			}
 			seenUDP[port] = forward.Name
 		}
-		if forward.NetherNet {
+		if !IsSupportedOverrideType(forward.OverrideType) {
+			return fmt.Errorf("forward %q has unsupported overrideType %q", forward.Name, forward.OverrideType)
+		}
+		if forward.OverrideType == OverrideTypeMinecraft {
 			if len(forward.TCPPorts) != 1 || len(forward.UDPPorts) == 0 {
-				return fmt.Errorf("forward %q with netherNet enabled must use one TCP port and at least one UDP port", forward.Name)
+				return fmt.Errorf("forward %q with overrideType %q must use one TCP port and at least one UDP port", forward.Name, forward.OverrideType)
 			}
 			hasSignalingPort := false
 			for _, port := range forward.UDPPorts {
@@ -204,7 +225,7 @@ func ValidateForwards(forwards []Forward) error {
 				}
 			}
 			if !hasSignalingPort {
-				return fmt.Errorf("forward %q with netherNet enabled must include its TCP signaling port in udpPorts", forward.Name)
+				return fmt.Errorf("forward %q with overrideType %q must include its TCP port in udpPorts", forward.Name, forward.OverrideType)
 			}
 		}
 	}
@@ -227,10 +248,10 @@ func (c *ServerConfig) ClientView() ClientConfig {
 	view := ClientConfig{Forwards: make([]Forward, 0, len(c.Forwards))}
 	for _, forward := range c.Forwards {
 		copyForward := Forward{
-			Name:      forward.Name,
-			TCPPorts:  copyPorts(forward.TCPPorts),
-			UDPPorts:  copyPorts(forward.UDPPorts),
-			NetherNet: forward.NetherNet,
+			Name:         forward.Name,
+			TCPPorts:     copyPorts(forward.TCPPorts),
+			UDPPorts:     copyPorts(forward.UDPPorts),
+			OverrideType: forward.OverrideType,
 		}
 		switch {
 		case forward.Password == "":
@@ -273,15 +294,17 @@ func (c *ServerConfig) AllowedUDP() map[uint16]struct{} {
 	return ports
 }
 
-// NetherNetTCPPorts returns the TCP ports whose forward has NetherNet enabled.
-func (c *ServerConfig) NetherNetTCPPorts() map[uint16]struct{} {
-	ports := make(map[uint16]struct{})
+// OverrideTCPPorts maps each TCP port whose forward has an override type to
+// that type. Multiple forwards may use the same override type with disjoint
+// ports.
+func (c *ServerConfig) OverrideTCPPorts() map[uint16]string {
+	ports := make(map[uint16]string)
 	for _, forward := range c.Forwards {
-		if !forward.NetherNet {
+		if forward.OverrideType == "" {
 			continue
 		}
 		for _, port := range forward.TCPPorts {
-			ports[uint16(port)] = struct{}{}
+			ports[uint16(port)] = forward.OverrideType
 		}
 	}
 	return ports

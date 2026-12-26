@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/maoyanluo/game-tunnel/internal/buildinfo"
 	"github.com/maoyanluo/game-tunnel/internal/config"
 	"github.com/maoyanluo/game-tunnel/internal/logging"
 	"github.com/maoyanluo/game-tunnel/internal/server"
@@ -27,6 +28,7 @@ func main() {
 	defer logFile.Close()
 
 	logger := log.New(io.MultiWriter(os.Stdout, logFile), "", log.LstdFlags|log.Lmicroseconds)
+	logger.Printf("game-tunnel-server version %s", buildinfo.Version)
 	logger.Printf("log file: %s", logPath)
 	logger.Printf("config file: %s", *configPath)
 
@@ -41,7 +43,7 @@ func main() {
 		os.Exit(1)
 	}
 	for _, forward := range cfg.Forwards {
-		logger.Printf("forward %q: tcp=%v udp=%v", forward.Name, forward.TCPPorts, forward.UDPPorts)
+		logger.Printf("forward %q: tcp=%v udp=%v overrideType=%q", forward.Name, forward.TCPPorts, forward.UDPPorts, forward.OverrideType)
 		for _, port := range forward.TCPPorts {
 			logger.Printf("  TCP %d -> %s", port, cfg.TCPTarget(uint16(port)))
 		}
