@@ -156,18 +156,18 @@
   }
 
   function portTargets(ports, targets) {
-    const wrapper = document.createElement("div");
+    const cellNode = document.createElement("td");
     if (!ports || ports.length === 0) {
-      wrapper.textContent = "—";
-      return wrapper;
+      cellNode.textContent = "—";
+      return cellNode;
     }
     for (const port of ports) {
       const line = document.createElement("div");
       const target = targets && targets[String(port)];
       line.textContent = target ? port + " → " + target : String(port);
-      wrapper.appendChild(line);
+      cellNode.appendChild(line);
     }
-    return wrapper;
+    return cellNode;
   }
 
   function appendRow(tbody, cells) {
