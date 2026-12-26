@@ -27,12 +27,14 @@ const (
 // Server accepts IPv6 TCP tunnel connections and relays them to the configured
 // IP:port target, or to 127.0.0.1:<port> when no target is configured.
 type Server struct {
-	cfg              *config.ServerConfig
-	logger           *log.Logger
-	clientConfigJSON []byte
-	tcpPorts         map[uint16]struct{}
-	udpPorts         map[uint16]struct{}
-	startTime        time.Time
+	cfg               *config.ServerConfig
+	logger            *log.Logger
+	clientConfigJSON  []byte
+	tcpPorts          map[uint16]struct{}
+	udpPorts          map[uint16]struct{}
+	netherNetPorts    map[uint16]struct{}
+	netherNetUDPPorts map[uint16]map[uint16]struct{}
+	startTime         time.Time
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -67,13 +69,26 @@ func New(cfg *config.ServerConfig, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal client config: %w", err)
 	}
+	netherNetUDPPorts := make(map[uint16]map[uint16]struct{})
+	for _, forward := range cfg.Forwards {
+		if !forward.NetherNet {
+			continue
+		}
+		udpPorts := make(map[uint16]struct{}, len(forward.UDPPorts))
+		for _, port := range forward.UDPPorts {
+			udpPorts[uint16(port)] = struct{}{}
+		}
+		netherNetUDPPorts[uint16(forward.TCPPorts[0])] = udpPorts
+	}
 	return &Server{
-		cfg:              cfg,
-		logger:           logger,
-		clientConfigJSON: payload,
-		tcpPorts:         cfg.AllowedTCP(),
-		udpPorts:         cfg.AllowedUDP(),
-		conns:            make(map[net.Conn]*connectionState),
+		cfg:               cfg,
+		logger:            logger,
+		clientConfigJSON:  payload,
+		tcpPorts:          cfg.AllowedTCP(),
+		udpPorts:          cfg.AllowedUDP(),
+		netherNetPorts:    cfg.NetherNetTCPPorts(),
+		netherNetUDPPorts: netherNetUDPPorts,
+		conns:             make(map[net.Conn]*connectionState),
 	}, nil
 }
 
@@ -279,6 +294,20 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		return
 	}
+	var netherNetIPv4 net.IP
+	if request.Kind == protocol.KindNetherNetTCP {
+		netherNetIPv4, err = protocol.ReadNetherNetTCPIPv4(conn)
+		if err != nil {
+			s.writeError(conn, "NetherNet local IPv4 is missing or invalid")
+			s.logger.Printf("NetherNet TCP %d from %s: invalid local IPv4: %v", request.Port, remote, err)
+			return
+		}
+		if !validNetherNetClientIPv4(netherNetIPv4) {
+			s.writeError(conn, "NetherNet local IPv4 must be a usable non-loopback address")
+			s.logger.Printf("NetherNet TCP %d from %s: unusable local IPv4 %s", request.Port, remote, netherNetIPv4)
+			return
+		}
+	}
 
 	switch request.Kind {
 	case protocol.KindConfig:
@@ -324,11 +353,18 @@ func (s *Server) handle(conn net.Conn) {
 		s.logger.Printf("UDP %s -> %s", remote, targetAddress)
 		relayUDP(conn, target)
 
-	case protocol.KindTCP:
+	case protocol.KindTCP, protocol.KindNetherNetTCP:
 		if _, allowed := s.tcpPorts[request.Port]; !allowed {
 			s.writeError(conn, "TCP port is not configured for forwarding")
 			s.logger.Printf("rejected TCP %d from %s", request.Port, remote)
 			return
+		}
+		if request.Kind == protocol.KindNetherNetTCP {
+			if _, enabled := s.netherNetPorts[request.Port]; !enabled {
+				s.writeError(conn, "NetherNet is not enabled for this TCP port")
+				s.logger.Printf("rejected NetherNet TCP %d from %s: forward is not enabled for NetherNet", request.Port, remote)
+				return
+			}
 		}
 		targetAddress := s.cfg.TCPTarget(request.Port)
 		target, err := net.DialTimeout("tcp", targetAddress, targetDialTimeout)
@@ -347,9 +383,14 @@ func (s *Server) handle(conn net.Conn) {
 			_ = target.Close()
 			return
 		}
-		s.setConnection(conn, protocol.KindTCP, request.Port, targetAddress)
-		s.logger.Printf("TCP %s -> %s", remote, targetAddress)
-		relayTCP(conn, target)
+		s.setConnection(conn, request.Kind, request.Port, targetAddress)
+		if request.Kind == protocol.KindNetherNetTCP {
+			s.logger.Printf("NetherNet TCP %s -> %s, local IPv4 %s, port %d", remote, targetAddress, netherNetIPv4, request.Port)
+			relayNetherNetTCP(conn, target, netherNetIPv4, s.netherNetUDPPorts[request.Port], s.logger)
+		} else {
+			s.logger.Printf("TCP %s -> %s", remote, targetAddress)
+			relayTCP(conn, target)
+		}
 	}
 }
 

@@ -180,18 +180,43 @@ func Run(ctx context.Context, serverAddr string, clientConfig config.ClientConfi
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
+	var netherNetIPv4 net.IP
+	netherNetPorts := make(map[uint16]struct{})
+	for _, forward := range clientConfig.Forwards {
+		if !forward.NetherNet {
+			continue
+		}
+		for _, port := range forward.TCPPorts {
+			netherNetPorts[uint16(port)] = struct{}{}
+		}
+	}
+	if len(netherNetPorts) > 0 {
+		var err error
+		netherNetIPv4, err = DiscoverLocalIPv4()
+		if err != nil {
+			logger.Printf("NetherNet 转发不可用: %v", err)
+		} else {
+			logger.Printf("NetherNet 本地 UDP 地址: %s", netherNetIPv4)
+		}
+	}
 	mgr := &manager{
-		ctx:         runCtx,
-		cancel:      cancel,
-		serverAddr:  serverAddr,
-		logger:      logger,
-		tracker:     newConnTracker(),
-		idleTimeout: udpIdleTimeout,
+		ctx:                runCtx,
+		cancel:             cancel,
+		serverAddr:         serverAddr,
+		logger:             logger,
+		tracker:            newConnTracker(),
+		idleTimeout:        udpIdleTimeout,
+		netherNetPorts:     netherNetPorts,
+		netherNetLocalIPv4: netherNetIPv4,
 	}
 	defer cancel()
 
 	started := 0
 	for _, forward := range clientConfig.Forwards {
+		if forward.NetherNet && netherNetIPv4 == nil {
+			logger.Printf("跳过 NetherNet 服务 %q: 没有可用的本地 IPv4 地址", forward.Name)
+			continue
+		}
 		for _, port := range forward.TCPPorts {
 			port16 := uint16(port)
 			if err := mgr.startTCP(port16, forward.Name); err != nil {
@@ -203,12 +228,16 @@ func Run(ctx context.Context, serverAddr string, clientConfig config.ClientConfi
 		}
 		for _, port := range forward.UDPPorts {
 			port16 := uint16(port)
-			if err := mgr.startUDP(port16, forward.Name); err != nil {
-				logger.Printf("监听 UDP 127.0.0.1:%d（%s）失败: %v", port, forward.Name, err)
+			bindIP := net.IPv4(127, 0, 0, 1)
+			if forward.NetherNet {
+				bindIP = netherNetIPv4
+			}
+			if err := mgr.startUDP(port16, forward.Name, bindIP); err != nil {
+				logger.Printf("监听 UDP %s:%d（%s）失败: %v", bindIP, port, forward.Name, err)
 				continue
 			}
 			started++
-			logger.Printf("[UDP] 监听 127.0.0.1:%d（%s）", port, forward.Name)
+			logger.Printf("[UDP] 监听 %s:%d（%s）", bindIP, port, forward.Name)
 		}
 	}
 	if started == 0 {
@@ -234,6 +263,11 @@ type manager struct {
 	logger      *log.Logger
 	idleTimeout time.Duration
 	tracker     *connTracker
+	// netherNetPorts contains TCP ports that use the NetherNet signaling
+	// rewrite path. netherNetLocalIPv4 is the address bound for their UDP
+	// listeners and reported to the server for SDP rewriting.
+	netherNetPorts     map[uint16]struct{}
+	netherNetLocalIPv4 net.IP
 
 	tcpListeners []*tcpListener
 	udpListeners []*udpListener
@@ -288,7 +322,14 @@ func (m *manager) handleTCP(local net.Conn, port uint16, name string) {
 		_ = tcpLocal.SetNoDelay(true)
 	}
 
-	tunnel, err := openForward(m.ctx, m.serverAddr, protocol.KindTCP, port)
+	_, netherNet := m.netherNetPorts[port]
+	var tunnel net.Conn
+	var err error
+	if netherNet {
+		tunnel, err = openNetherNetForward(m.ctx, m.serverAddr, port, m.netherNetLocalIPv4)
+	} else {
+		tunnel, err = openForward(m.ctx, m.serverAddr, protocol.KindTCP, port)
+	}
 	if err != nil {
 		m.logger.Printf("TCP 127.0.0.1:%d（%s）转发失败: %v", port, name, err)
 		return
@@ -299,13 +340,17 @@ func (m *manager) handleTCP(local net.Conn, port uint16, name string) {
 	}
 	defer m.tracker.remove(tunnel)
 	defer tunnel.Close()
-	m.logger.Printf("TCP 连接 %s -> 127.0.0.1:%d（%s）已建立", local.RemoteAddr(), port, name)
+	if netherNet {
+		m.logger.Printf("NetherNet TCP 信令 %s -> 127.0.0.1:%d（%s）已建立", local.RemoteAddr(), port, name)
+	} else {
+		m.logger.Printf("TCP 连接 %s -> 127.0.0.1:%d（%s）已建立", local.RemoteAddr(), port, name)
+	}
 	relayTCP(local, tunnel)
 }
 
-func (m *manager) startUDP(port uint16, name string) error {
+func (m *manager) startUDP(port uint16, name string, bindIP net.IP) error {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{
-		IP:   net.IPv4(127, 0, 0, 1),
+		IP:   bindIP,
 		Port: int(port),
 	})
 	if err != nil {
@@ -313,11 +358,12 @@ func (m *manager) startUDP(port uint16, name string) error {
 	}
 	_ = conn.SetReadBuffer(udpSocketBuffer)
 	listener := &udpListener{
-		manager:  m,
-		conn:     conn,
-		port:     port,
-		name:     name,
-		sessions: make(map[string]*udpSession),
+		manager:     m,
+		conn:        conn,
+		port:        port,
+		name:        name,
+		bindAddress: bindIP.String(),
+		sessions:    make(map[string]*udpSession),
 	}
 	m.udpListeners = append(m.udpListeners, listener)
 	m.wg.Add(1)
@@ -338,10 +384,11 @@ func (m *manager) close() {
 }
 
 type udpListener struct {
-	manager *manager
-	conn    *net.UDPConn
-	port    uint16
-	name    string
+	manager     *manager
+	conn        *net.UDPConn
+	port        uint16
+	name        string
+	bindAddress string
 
 	mu       sync.Mutex
 	sessions map[string]*udpSession
@@ -360,21 +407,21 @@ func (l *udpListener) serve() {
 			if l.manager.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			l.manager.logger.Printf("UDP 127.0.0.1:%d 读取失败: %v", l.port, err)
+			l.manager.logger.Printf("UDP %s:%d 读取失败: %v", l.bindAddress, l.port, err)
 			return
 		}
 
 		session, err := l.session(l.manager.ctx, peer)
 		if err != nil {
 			if time.Since(lastCreateLog) >= time.Second {
-				l.manager.logger.Printf("UDP 127.0.0.1:%d（%s）创建隧道失败: %v", l.port, l.name, err)
+				l.manager.logger.Printf("UDP %s:%d（%s）创建隧道失败: %v", l.bindAddress, l.port, l.name, err)
 				lastCreateLog = time.Now()
 			}
 			continue
 		}
 		session.touch()
 		if err := protocol.WriteFrame(session.conn, buf[:n]); err != nil {
-			l.manager.logger.Printf("UDP 127.0.0.1:%d 发送失败: %v", l.port, err)
+			l.manager.logger.Printf("UDP %s:%d 发送失败: %v", l.bindAddress, l.port, err)
 			session.close()
 		}
 	}
@@ -431,7 +478,7 @@ func (l *udpListener) session(ctx context.Context, peer *net.UDPAddr) (*udpSessi
 	l.sessions[key] = session
 	l.mu.Unlock()
 
-	l.manager.logger.Printf("UDP 会话 %s -> 127.0.0.1:%d（%s）已建立", key, l.port, l.name)
+	l.manager.logger.Printf("UDP 会话 %s -> %s:%d（%s）已建立", key, l.bindAddress, l.port, l.name)
 	go session.replyLoop()
 	go session.idleLoop()
 	return session, nil
@@ -506,7 +553,7 @@ func (s *udpSession) replyLoop() {
 		}
 		s.touch()
 		if _, err := s.owner.conn.WriteToUDP(payload, s.peer); err != nil {
-			s.owner.manager.logger.Printf("UDP 127.0.0.1:%d 回写失败: %v", s.owner.port, err)
+			s.owner.manager.logger.Printf("UDP %s:%d 回写失败: %v", s.owner.bindAddress, s.owner.port, err)
 			return
 		}
 	}
@@ -564,6 +611,19 @@ func dialIPv6(ctx context.Context, serverAddr string) (net.Conn, error) {
 }
 
 func openForward(ctx context.Context, serverAddr string, kind protocol.Kind, port uint16) (net.Conn, error) {
+	return openForwardWith(ctx, serverAddr, kind, port, nil)
+}
+
+func openNetherNetForward(ctx context.Context, serverAddr string, port uint16, localIPv4 net.IP) (net.Conn, error) {
+	if localIPv4 == nil {
+		return nil, errors.New("没有可用的 NetherNet 本地 IPv4 地址")
+	}
+	return openForwardWith(ctx, serverAddr, protocol.KindNetherNetTCP, port, func(conn net.Conn) error {
+		return protocol.WriteNetherNetIPv4(conn, localIPv4)
+	})
+}
+
+func openForwardWith(ctx context.Context, serverAddr string, kind protocol.Kind, port uint16, postRequest func(net.Conn) error) (net.Conn, error) {
 	conn, err := dialIPv6(ctx, serverAddr)
 	if err != nil {
 		return nil, err
@@ -572,6 +632,12 @@ func openForward(ctx context.Context, serverAddr string, kind protocol.Kind, por
 	if err := protocol.WriteRequest(conn, kind, port); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("发送 %s 转发请求失败: %w", kind, err)
+	}
+	if postRequest != nil {
+		if err := postRequest(conn); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("发送 %s 附加请求信息失败: %w", kind, err)
+		}
 	}
 	status, payload, err := protocol.ReadResponse(conn)
 	if err != nil {

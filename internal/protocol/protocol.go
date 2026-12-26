@@ -13,6 +13,8 @@
 // A ping request has no port and is answered with an empty OK response.
 // A heartbeat request has no port and carries an 8-byte RTT report payload
 // before its empty OK response; one connection may carry many heartbeats.
+// A NetherNet TCP request has no extra request payload at the protocol layer,
+// but carries the client's 4-byte local IPv4 address before the response.
 // After a successful UDP handshake both directions carry length-prefixed
 // datagrams. After a successful TCP handshake the connection becomes a raw
 // byte stream.
@@ -23,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"time"
 )
 
@@ -57,6 +60,10 @@ const (
 	// KindHeartbeat sends a heartbeat plus the client's most recent measured
 	// RTT values. One connection may carry multiple heartbeats.
 	KindHeartbeat Kind = 5
+	// KindNetherNetTCP carries one Bedrock NetherNet HTTP signaling stream.
+	// After the request header, the client sends its local IPv4 address; the
+	// server uses it when rewriting SDP candidates in the HTTP response.
+	KindNetherNetTCP Kind = 6
 )
 
 // String returns a human-readable name for the kind.
@@ -72,6 +79,8 @@ func (k Kind) String() string {
 		return "ping"
 	case KindHeartbeat:
 		return "heartbeat"
+	case KindNetherNetTCP:
+		return "nethernet-tcp"
 	default:
 		return fmt.Sprintf("kind(%d)", k)
 	}
@@ -91,7 +100,7 @@ const (
 
 // WriteRequest writes a request header to w.
 func WriteRequest(w io.Writer, kind Kind, port uint16) error {
-	if kind < KindConfig || kind > KindHeartbeat {
+	if kind < KindConfig || kind > KindNetherNetTCP {
 		return fmt.Errorf("invalid request kind %d", kind)
 	}
 	switch kind {
@@ -127,7 +136,7 @@ func ReadRequest(r io.Reader) (Request, error) {
 	}
 	kind := Kind(buf[5])
 	port := binary.BigEndian.Uint16(buf[6:8])
-	if kind < KindConfig || kind > KindHeartbeat {
+	if kind < KindConfig || kind > KindNetherNetTCP {
 		return Request{}, fmt.Errorf("unknown request kind %d", kind)
 	}
 	switch kind {
@@ -186,6 +195,44 @@ func durationMicros(d time.Duration) uint32 {
 		return ^uint32(0)
 	}
 	return uint32(micros)
+}
+
+// NetherNetIPv4Size is the number of bytes a NetherNet TCP request uses for
+// the client's local IPv4 address.
+const NetherNetIPv4Size = 4
+
+// WriteNetherNetTCPRequest writes a NetherNet TCP request header followed by
+// the client's local IPv4 address. The IPv4 address is always four bytes in
+// network order.
+func WriteNetherNetTCPRequest(w io.Writer, port uint16, ip net.IP) error {
+	if err := WriteRequest(w, KindNetherNetTCP, port); err != nil {
+		return err
+	}
+	return WriteNetherNetIPv4(w, ip)
+}
+
+// WriteNetherNetIPv4 writes the four-byte local IPv4 address carried after a
+// KindNetherNetTCP request header.
+func WriteNetherNetIPv4(w io.Writer, ip net.IP) error {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return fmt.Errorf("nethernet local address %q is not IPv4", ip)
+	}
+	return writeAll(w, ip4)
+}
+
+// ReadNetherNetTCPIPv4 reads the local IPv4 address that follows a NetherNet
+// TCP request header.
+func ReadNetherNetTCPIPv4(r io.Reader) (net.IP, error) {
+	var buf [NetherNetIPv4Size]byte
+	if _, err := io.ReadFull(r, buf[:]); err != nil {
+		return nil, err
+	}
+	ip := net.IPv4(buf[0], buf[1], buf[2], buf[3])
+	if ip.Equal(net.IPv4zero) {
+		return nil, errors.New("nethernet local IPv4 address is unspecified")
+	}
+	return ip, nil
 }
 
 // WriteResponse writes a response header and its payload to w.

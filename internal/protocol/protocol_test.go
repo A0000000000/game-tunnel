@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 )
@@ -124,6 +125,42 @@ func TestHeartbeatReportRoundTrip(t *testing.T) {
 	}
 	if report.LastRTT != last || report.AverageRTT != average {
 		t.Fatalf("report = %+v, want last=%v average=%v", report, last, average)
+	}
+}
+
+func TestNetherNetRequestRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	ip := net.IPv4(192, 168, 25, 51)
+	if err := WriteNetherNetTCPRequest(&buf, 19132, ip); err != nil {
+		t.Fatalf("WriteNetherNetTCPRequest: %v", err)
+	}
+	if buf.Len() != RequestSize+NetherNetIPv4Size {
+		t.Fatalf("request length = %d, want %d", buf.Len(), RequestSize+NetherNetIPv4Size)
+	}
+	request, err := ReadRequest(&buf)
+	if err != nil {
+		t.Fatalf("ReadRequest: %v", err)
+	}
+	if request.Kind != KindNetherNetTCP || request.Port != 19132 {
+		t.Fatalf("request = %+v, want kind=%v port=19132", request, KindNetherNetTCP)
+	}
+	got, err := ReadNetherNetTCPIPv4(&buf)
+	if err != nil {
+		t.Fatalf("ReadNetherNetTCPIPv4: %v", err)
+	}
+	if !got.Equal(ip) {
+		t.Fatalf("address = %s, want %s", got, ip)
+	}
+}
+
+func TestNetherNetRequestRejectsInvalidAddress(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteNetherNetTCPRequest(&buf, 19132, net.ParseIP("2001:db8::1")); err == nil {
+		t.Fatal("IPv6 address was accepted as a local IPv4")
+	}
+	ip, err := ReadNetherNetTCPIPv4(bytes.NewReader([]byte{0, 0, 0, 0}))
+	if err == nil || ip != nil {
+		t.Fatalf("ReadNetherNetTCPIPv4 returned ip=%v err=%v for an unspecified address", ip, err)
 	}
 }
 

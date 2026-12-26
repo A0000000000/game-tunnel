@@ -46,6 +46,79 @@ func TestNormalizeServerAddress(t *testing.T) {
 	}
 }
 
+func TestDiscoverLocalIPv4Override(t *testing.T) {
+	t.Setenv(LocalIPv4Env, "192.0.2.51")
+	got, err := DiscoverLocalIPv4()
+	if err != nil {
+		t.Fatalf("DiscoverLocalIPv4: %v", err)
+	}
+	if got.String() != "192.0.2.51" {
+		t.Fatalf("local IPv4 = %s, want 192.0.2.51", got)
+	}
+
+	t.Setenv(LocalIPv4Env, "127.0.0.1")
+	if _, err := DiscoverLocalIPv4(); err == nil {
+		t.Fatal("loopback local IPv4 override was accepted")
+	}
+	t.Setenv(LocalIPv4Env, "2001:db8::1")
+	if _, err := DiscoverLocalIPv4(); err == nil {
+		t.Fatal("IPv6 local IPv4 override was accepted")
+	}
+}
+
+func TestOpenNetherNetForwardSendsLocalIPv4Once(t *testing.T) {
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback is unavailable: %v", err)
+	}
+	defer listener.Close()
+
+	localIPv4 := net.IPv4(192, 0, 2, 51)
+	serverResult := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		defer conn.Close()
+		request, err := protocol.ReadRequest(conn)
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		if request.Kind != protocol.KindNetherNetTCP || request.Port != 19132 {
+			serverResult <- fmt.Errorf("unexpected request %+v", request)
+			return
+		}
+		ip, err := protocol.ReadNetherNetTCPIPv4(conn)
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		if !ip.Equal(localIPv4) {
+			serverResult <- fmt.Errorf("client local IPv4 = %s, want %s", ip, localIPv4)
+			return
+		}
+		if err := protocol.WriteResponse(conn, protocol.StatusOK, nil); err != nil {
+			serverResult <- err
+			return
+		}
+		serverResult <- nil
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, err := openNetherNetForward(ctx, listener.Addr().String(), 19132, localIPv4)
+	if err != nil {
+		t.Fatalf("openNetherNetForward: %v", err)
+	}
+	defer conn.Close()
+	if err := <-serverResult; err != nil {
+		t.Fatalf("handshake server: %v", err)
+	}
+}
+
 func TestHeartbeat(t *testing.T) {
 	listener, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {

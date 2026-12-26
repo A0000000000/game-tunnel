@@ -108,6 +108,56 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestNetherNetForwardValidationAndClientView(t *testing.T) {
+	cfg := ServerConfig{
+		ServerPort: 40000,
+		Forwards: []Forward{{
+			Name:      "Minecraft",
+			TCPPorts:  []int{19132},
+			UDPPorts:  []int{19132},
+			Password:  "secret",
+			NetherNet: true,
+		}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid NetherNet config rejected: %v", err)
+	}
+	if _, ok := cfg.NetherNetTCPPorts()[19132]; !ok {
+		t.Fatalf("NetherNetTCPPorts = %v, want port 19132", cfg.NetherNetTCPPorts())
+	}
+	cfg.Forwards[0].UDPPorts = []int{19132, 19133, 19134}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid NetherNet UDP port range rejected: %v", err)
+	}
+	cfg.Forwards[0].UDPPorts = []int{19132}
+	view := cfg.ClientView()
+	if !view.Forwards[0].NetherNet {
+		t.Fatal("ClientView did not preserve netherNet")
+	}
+	if view.Forwards[0].Password != PasswordPresent {
+		t.Fatalf("hidden NetherNet password = %q", view.Forwards[0].Password)
+	}
+	payload, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("marshal client view: %v", err)
+	}
+	if !bytes.Contains(payload, []byte(`"netherNet":true`)) {
+		t.Fatalf("client view does not advertise netherNet: %s", payload)
+	}
+
+	invalid := []Forward{
+		{Name: "missing udp", TCPPorts: []int{19132}, NetherNet: true},
+		{Name: "missing tcp", UDPPorts: []int{19132}, NetherNet: true},
+		{Name: "different ports", TCPPorts: []int{19132}, UDPPorts: []int{19133}, NetherNet: true},
+		{Name: "multiple ports", TCPPorts: []int{19132, 19133}, UDPPorts: []int{19132, 19133}, NetherNet: true},
+	}
+	for _, forward := range invalid {
+		if err := ValidateForwards([]Forward{forward}); err == nil {
+			t.Fatalf("invalid NetherNet forward was accepted: %+v", forward)
+		}
+	}
+}
+
 func TestValidateRejectsBadPortsAndNames(t *testing.T) {
 	tests := []struct {
 		name string

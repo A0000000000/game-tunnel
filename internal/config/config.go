@@ -27,6 +27,14 @@ type Forward struct {
 	TCPPorts []int  `json:"tcpPorts"`
 	UDPPorts []int  `json:"udpPorts"`
 	Password string `json:"password,omitempty"`
+	// NetherNet enables the Minecraft Bedrock NetherNet path. The service
+	// must use one TCP signaling port and one or more UDP gameplay ports; the
+	// TCP port must also be listed in UDPPorts. The server rewrites the SDP
+	// answer to the client's local IPv4 address while preserving each
+	// candidate's configured UDP port. The client binds all listed UDP ports
+	// on the local IPv4 instead of only on loopback. Older clients ignore
+	// this field and keep using the raw TCP forward path.
+	NetherNet bool `json:"netherNet,omitempty"`
 }
 
 // ServerConfig is the contents of the server configuration file.
@@ -184,6 +192,21 @@ func ValidateForwards(forwards []Forward) error {
 			}
 			seenUDP[port] = forward.Name
 		}
+		if forward.NetherNet {
+			if len(forward.TCPPorts) != 1 || len(forward.UDPPorts) == 0 {
+				return fmt.Errorf("forward %q with netherNet enabled must use one TCP port and at least one UDP port", forward.Name)
+			}
+			hasSignalingPort := false
+			for _, port := range forward.UDPPorts {
+				if port == forward.TCPPorts[0] {
+					hasSignalingPort = true
+					break
+				}
+			}
+			if !hasSignalingPort {
+				return fmt.Errorf("forward %q with netherNet enabled must include its TCP signaling port in udpPorts", forward.Name)
+			}
+		}
 	}
 	return nil
 }
@@ -204,9 +227,10 @@ func (c *ServerConfig) ClientView() ClientConfig {
 	view := ClientConfig{Forwards: make([]Forward, 0, len(c.Forwards))}
 	for _, forward := range c.Forwards {
 		copyForward := Forward{
-			Name:     forward.Name,
-			TCPPorts: copyPorts(forward.TCPPorts),
-			UDPPorts: copyPorts(forward.UDPPorts),
+			Name:      forward.Name,
+			TCPPorts:  copyPorts(forward.TCPPorts),
+			UDPPorts:  copyPorts(forward.UDPPorts),
+			NetherNet: forward.NetherNet,
 		}
 		switch {
 		case forward.Password == "":
@@ -243,6 +267,20 @@ func (c *ServerConfig) AllowedUDP() map[uint16]struct{} {
 	ports := make(map[uint16]struct{})
 	for _, forward := range c.Forwards {
 		for _, port := range forward.UDPPorts {
+			ports[uint16(port)] = struct{}{}
+		}
+	}
+	return ports
+}
+
+// NetherNetTCPPorts returns the TCP ports whose forward has NetherNet enabled.
+func (c *ServerConfig) NetherNetTCPPorts() map[uint16]struct{} {
+	ports := make(map[uint16]struct{})
+	for _, forward := range c.Forwards {
+		if !forward.NetherNet {
+			continue
+		}
+		for _, port := range forward.TCPPorts {
 			ports[uint16(port)] = struct{}{}
 		}
 	}

@@ -186,7 +186,7 @@ func (s *Server) status() statusResponse {
 		case protocol.KindUDP:
 			kind = "udp"
 			counts.UDP++
-		case protocol.KindTCP:
+		case protocol.KindTCP, protocol.KindNetherNetTCP:
 			kind = "tcp"
 			counts.TCP++
 		default:
